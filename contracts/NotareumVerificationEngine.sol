@@ -1,0 +1,341 @@
+// SPDX-License-Identifier: BUSL-1.1
+pragma solidity ^0.8.27;
+
+import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
+import {AccessManaged} from "@openzeppelin/contracts/access/manager/AccessManaged.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {NotareumNotaRegistry} from "./NotareumNotaRegistry.sol";
+import {NotareumValidatorStaking} from "./NotareumValidatorStaking.sol";
+
+/**
+ * @title VerificationEngine
+ * @author Notareum Labs
+ * @notice Core verification logic for the Notareum Protocol. Users request
+ *         verification for registered resources; staked validators submit
+ *         attestations; quorum determines the outcome.
+ * @dev Quorum: BASIC=3, ENHANCED=7, INSTITUTIONAL=15.
+ *      Approval threshold: 67% for BASIC, 75% for ENHANCED/INSTITUTIONAL.
+ * @custom:security-contact security@notareum.com
+ */
+contract NotareumVerificationEngine is Pausable, AccessManaged {
+    using SafeERC20 for IERC20;
+
+    // -------------------------------------------------------------------------
+    // Types
+    // -------------------------------------------------------------------------
+    enum VerificationLevel { BASIC, ENHANCED, INSTITUTIONAL }
+
+    struct VerificationRequest {
+        bytes32 resourceId;
+        VerificationLevel level;
+        address requester;
+        uint256 feeDeposited;
+        uint256 approvals;
+        uint256 rejections;
+        bool resolved;
+    }
+
+    // -------------------------------------------------------------------------
+    // Constants
+    // -------------------------------------------------------------------------
+    uint256 public constant QUORUM_BASIC        = 3;
+    uint256 public constant QUORUM_ENHANCED     = 7;
+    uint256 public constant QUORUM_INSTITUTIONAL= 15;
+
+    // Approval thresholds in basis points
+    uint256 public constant THRESHOLD_BASIC       = 6700; // 67%
+    uint256 public constant THRESHOLD_ENHANCED    = 7500; // 75%
+    uint256 public constant THRESHOLD_INSTITUTIONAL= 7500; // 75%
+
+    uint256 private constant BPS_DENOM = 10_000;
+
+    // Verification fees in NOTA (18 decimals)
+    uint256 public constant FEE_BASIC        = 100  * 10 ** 18;
+    uint256 public constant FEE_ENHANCED     = 500  * 10 ** 18;
+    uint256 public constant FEE_INSTITUTIONAL= 2000 * 10 ** 18;
+
+    // Partial refund on rejection (50%)
+    uint256 public constant REJECTION_REFUND_BPS = 5000;
+
+    // -------------------------------------------------------------------------
+    // Storage
+    // -------------------------------------------------------------------------
+    IERC20 public immutable nota;
+    NotareumNotaRegistry public immutable registry;
+    NotareumValidatorStaking public immutable staking;
+
+    /// @notice Address of the FeeManager for fee routing.
+    address public feeManager;
+
+    uint256 private _nextRequestId;
+
+    mapping(uint256 => VerificationRequest) private _requests;
+    // resourceId -> requestId (active request; 0 = none)
+    mapping(bytes32 => uint256) private _activeRequest;
+    // requestId -> validator -> voted?
+    mapping(uint256 => mapping(address => bool)) private _voted;
+    // requestId -> list of approving validators (for reward distribution)
+    mapping(uint256 => address[]) private _approvers;
+
+    // -------------------------------------------------------------------------
+    // Custom Errors
+    // -------------------------------------------------------------------------
+    error ZeroAddress();
+    error ResourceNotFound(bytes32 resourceId);
+    error AlreadyPendingVerification(bytes32 resourceId);
+    error NotAValidator(address validator);
+    error AlreadyVoted(uint256 requestId, address validator);
+    error RequestAlreadyResolved(uint256 requestId);
+    error RequestNotFound(uint256 requestId);
+
+    // -------------------------------------------------------------------------
+    // Events
+    // -------------------------------------------------------------------------
+    event VerificationRequested(
+        uint256 indexed requestId,
+        bytes32 indexed resourceId,
+        VerificationLevel level,
+        address requester,
+        uint256 fee
+    );
+    event AttestationSubmitted(
+        uint256 indexed requestId,
+        address indexed validator,
+        bool approved
+    );
+    event VerificationResolved(
+        uint256 indexed requestId,
+        bytes32 indexed resourceId,
+        bool verified,
+        uint256 approvals,
+        uint256 rejections
+    );
+    event FeeManagerUpdated(address newFeeManager);
+    event ContractPaused(address indexed by);
+    event ContractUnpaused(address indexed by);
+
+    // -------------------------------------------------------------------------
+    // Constructor
+    // -------------------------------------------------------------------------
+    /**
+     * @param _nota The NOTA token address.
+     * @param _registry The NotareumNotaRegistry contract address.
+     * @param _staking The ValidatorStaking contract address.
+     * @param _feeManager The FeeManager contract address.
+     * @param initialAuthority The AccessManager contract address.
+     */
+    constructor(
+        address _nota,
+        address _registry,
+        address _staking,
+        address _feeManager,
+        address initialAuthority
+    ) AccessManaged(initialAuthority) {
+        if (_nota == address(0)) revert ZeroAddress();
+        if (_registry == address(0)) revert ZeroAddress();
+        if (_staking == address(0)) revert ZeroAddress();
+        if (_feeManager == address(0)) revert ZeroAddress();
+        nota = IERC20(_nota);
+        registry = NotareumNotaRegistry(_registry);
+        staking = NotareumValidatorStaking(_staking);
+        feeManager = _feeManager;
+    }
+
+    // -------------------------------------------------------------------------
+    // Core Functions
+    // -------------------------------------------------------------------------
+    /**
+     * @notice Requests verification for a registered resource.
+     * @param resourceId The resource ID to verify.
+     * @param level The desired verification level.
+     * @return requestId The new verification request ID.
+     */
+    function requestVerification(bytes32 resourceId, VerificationLevel level)
+        external
+        whenNotPaused
+        returns (uint256 requestId)
+    {
+        NotareumNotaRegistry.NotaResource memory res = registry.getResource(resourceId);
+        if (res.registeredAt == 0) revert ResourceNotFound(resourceId);
+        if (_activeRequest[resourceId] != 0) revert AlreadyPendingVerification(resourceId);
+
+        uint256 fee = _feeForLevel(level);
+        nota.safeTransferFrom(msg.sender, address(this), fee);
+
+        requestId = ++_nextRequestId;
+
+        _requests[requestId] = VerificationRequest({
+            resourceId: resourceId,
+            level: level,
+            requester: msg.sender,
+            feeDeposited: fee,
+            approvals: 0,
+            rejections: 0,
+            resolved: false
+        });
+        _activeRequest[resourceId] = requestId;
+
+        // Update status to PENDING
+        registry.setVerificationStatus(resourceId, NotareumNotaRegistry.VerificationStatus.PENDING);
+
+        emit VerificationRequested(requestId, resourceId, level, msg.sender, fee);
+    }
+
+    /**
+     * @notice Submits an attestation vote for a pending verification request.
+     * @param resourceId The resource ID being verified.
+     * @param approved True to approve, false to reject.
+     */
+    function submitAttestation(bytes32 resourceId, bool approved) external whenNotPaused {
+        if (!staking.isValidator(msg.sender)) revert NotAValidator(msg.sender);
+
+        uint256 requestId = _activeRequest[resourceId];
+        if (requestId == 0) revert RequestNotFound(0);
+
+        VerificationRequest storage req = _requests[requestId];
+        if (req.resolved) revert RequestAlreadyResolved(requestId);
+        if (_voted[requestId][msg.sender]) revert AlreadyVoted(requestId, msg.sender);
+
+        // Record daily verification for validator
+        staking.recordVerification(msg.sender);
+
+        _voted[requestId][msg.sender] = true;
+
+        if (approved) {
+            req.approvals++;
+            _approvers[requestId].push(msg.sender);
+        } else {
+            req.rejections++;
+        }
+
+        emit AttestationSubmitted(requestId, msg.sender, approved);
+
+        _tryResolve(requestId, req);
+    }
+
+    // -------------------------------------------------------------------------
+    // View Functions
+    // -------------------------------------------------------------------------
+    /**
+     * @notice Returns attestation counts for a resource's active request.
+     * @param resourceId The resource ID.
+     * @return requestId The active request ID (0 if none).
+     * @return approvals Number of approval votes.
+     * @return rejections Number of rejection votes.
+     * @return resolved Whether the request has been resolved.
+     */
+    function getAttestations(bytes32 resourceId)
+        external
+        view
+        returns (uint256 requestId, uint256 approvals, uint256 rejections, bool resolved)
+    {
+        requestId = _activeRequest[resourceId];
+        if (requestId == 0) return (0, 0, 0, false);
+        VerificationRequest memory req = _requests[requestId];
+        return (requestId, req.approvals, req.rejections, req.resolved);
+    }
+
+    /**
+     * @notice Returns the verification request details.
+     * @param requestId The request ID.
+     * @return req The VerificationRequest struct.
+     */
+    function getRequest(uint256 requestId) external view returns (VerificationRequest memory req) {
+        return _requests[requestId];
+    }
+
+    // -------------------------------------------------------------------------
+    // Restricted Functions
+    // -------------------------------------------------------------------------
+    /**
+     * @notice Updates the FeeManager address. Restricted to authorized roles.
+     * @param newFeeManager The new FeeManager address.
+     */
+    function setFeeManager(address newFeeManager) external restricted {
+        if (newFeeManager == address(0)) revert ZeroAddress();
+        feeManager = newFeeManager;
+        emit FeeManagerUpdated(newFeeManager);
+    }
+
+    /**
+     * @notice Pauses the contract. Restricted to authorized roles.
+     */
+    function pause() external restricted {
+        _pause();
+        emit ContractPaused(msg.sender);
+    }
+
+    /**
+     * @notice Unpauses the contract. Restricted to authorized roles.
+     */
+    function unpause() external restricted {
+        _unpause();
+        emit ContractUnpaused(msg.sender);
+    }
+
+    // -------------------------------------------------------------------------
+    // Internal Helpers
+    // -------------------------------------------------------------------------
+    function _tryResolve(uint256 requestId, VerificationRequest storage req) internal {
+        uint256 quorum = _quorumForLevel(req.level);
+        uint256 total = req.approvals + req.rejections;
+
+        if (total < quorum) return;
+
+        uint256 threshold = _thresholdForLevel(req.level);
+        bool verified = (req.approvals * BPS_DENOM) / total >= threshold;
+
+        req.resolved = true;
+        delete _activeRequest[req.resourceId];
+
+        if (verified) {
+            registry.setVerificationStatus(req.resourceId, NotareumNotaRegistry.VerificationStatus.VERIFIED);
+            // Distribute fee to approving validators
+            _distributeRewards(requestId, req);
+        } else {
+            registry.setVerificationStatus(req.resourceId, NotareumNotaRegistry.VerificationStatus.UNVERIFIED);
+            // Partial refund to requester
+            uint256 refund = (req.feeDeposited * REJECTION_REFUND_BPS) / BPS_DENOM;
+            if (refund > 0) {
+                nota.safeTransfer(req.requester, refund);
+            }
+            // Remaining fee goes to feeManager
+            uint256 remaining = req.feeDeposited - refund;
+            if (remaining > 0) {
+                nota.safeTransfer(feeManager, remaining);
+            }
+        }
+
+        emit VerificationResolved(requestId, req.resourceId, verified, req.approvals, req.rejections);
+    }
+
+    function _distributeRewards(uint256 requestId, VerificationRequest storage req) internal {
+        address[] memory approvers = _approvers[requestId];
+        if (approvers.length == 0) return;
+
+        uint256 rewardPerValidator = req.feeDeposited / approvers.length;
+        for (uint256 i = 0; i < approvers.length; i++) {
+            if (rewardPerValidator > 0) {
+                nota.safeTransfer(approvers[i], rewardPerValidator);
+            }
+        }
+    }
+
+    function _quorumForLevel(VerificationLevel level) internal pure returns (uint256) {
+        if (level == VerificationLevel.INSTITUTIONAL) return QUORUM_INSTITUTIONAL;
+        if (level == VerificationLevel.ENHANCED) return QUORUM_ENHANCED;
+        return QUORUM_BASIC;
+    }
+
+    function _thresholdForLevel(VerificationLevel level) internal pure returns (uint256) {
+        if (level == VerificationLevel.BASIC) return THRESHOLD_BASIC;
+        return THRESHOLD_ENHANCED; // same for ENHANCED and INSTITUTIONAL
+    }
+
+    function _feeForLevel(VerificationLevel level) internal pure returns (uint256) {
+        if (level == VerificationLevel.INSTITUTIONAL) return FEE_INSTITUTIONAL;
+        if (level == VerificationLevel.ENHANCED) return FEE_ENHANCED;
+        return FEE_BASIC;
+    }
+}
