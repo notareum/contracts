@@ -8,7 +8,7 @@ import {AccessManager} from "@openzeppelin/contracts/access/manager/AccessManage
  * @author Notareum Labs
  * @notice Central access-control manager for the Notareum Protocol. Extends
  *         OpenZeppelin AccessManager with named role constants and convenience
- *         wiring functions that assign function-level permissions across all
+ *         functions that assign function-level permissions across all
  *         protocol contracts.
  * @custom:security-contact security@notareum.com
  */
@@ -27,7 +27,7 @@ contract NotareumAccessManager is AccessManager {
     // -------------------------------------------------------------------------
     // Events
     // -------------------------------------------------------------------------
-    event ContractsWired(
+    event PermissionsConfigured(
         address notaToken,
         address veNota,
         address validatorStaking,
@@ -43,9 +43,9 @@ contract NotareumAccessManager is AccessManager {
     constructor(address initialAdmin) AccessManager(initialAdmin) {}
 
     // -------------------------------------------------------------------------
-    // Wiring Functions (external)
+    // Permission Configuration Functions (external)
     // -------------------------------------------------------------------------
-    function wireAllContracts(
+    function configureAllPermissions(
         address notaToken,
         address veNota,
         address validatorStaking,
@@ -54,64 +54,64 @@ contract NotareumAccessManager is AccessManager {
         address slashingManager,
         address feeManager
     ) external onlyAuthorized {
-        _wireNOTAToken(notaToken);
-        _wireVeNOTA(veNota);
-        _wireValidatorStaking(validatorStaking);
-        _wireNotareumNotaRegistry(notaRegistry);
-        _wireVerificationEngine(verificationEngine);
-        _wireSlashingManager(slashingManager);
-        _wireFeeManager(feeManager);
+        _configureNOTATokenPermissions(notaToken);
+        _configureVeNOTAPermissions(veNota);
+        _configureValidatorStakingPermissions(validatorStaking);
+        _configureNotaRegistryPermissions(notaRegistry);
+        _configureVerificationEnginePermissions(verificationEngine);
+        _configureSlashingManagerPermissions(slashingManager);
+        _configureFeeManagerPermissions(feeManager);
 
-        emit ContractsWired(
+        emit PermissionsConfigured(
             notaToken, veNota, validatorStaking, notaRegistry,
             verificationEngine, slashingManager, feeManager
         );
     }
 
-    function wireNOTAToken(address target) external onlyAuthorized {
-        _wireNOTAToken(target);
+    function configureNOTATokenPermissions(address target) external onlyAuthorized {
+        _configureNOTATokenPermissions(target);
     }
 
-    function wireVeNOTA(address target) external onlyAuthorized {
-        _wireVeNOTA(target);
+    function configureVeNOTAPermissions(address target) external onlyAuthorized {
+        _configureVeNOTAPermissions(target);
     }
 
-    function wireValidatorStaking(address target) external onlyAuthorized {
-        _wireValidatorStaking(target);
+    function configureValidatorStakingPermissions(address target) external onlyAuthorized {
+        _configureValidatorStakingPermissions(target);
     }
 
-    function wireNotareumNotaRegistry(address target) external onlyAuthorized {
-        _wireNotareumNotaRegistry(target);
+    function configureNotaRegistryPermissions(address target) external onlyAuthorized {
+        _configureNotaRegistryPermissions(target);
     }
 
-    function wireVerificationEngine(address target) external onlyAuthorized {
-        _wireVerificationEngine(target);
+    function configureVerificationEnginePermissions(address target) external onlyAuthorized {
+        _configureVerificationEnginePermissions(target);
     }
 
-    function wireSlashingManager(address target) external onlyAuthorized {
-        _wireSlashingManager(target);
+    function configureSlashingManagerPermissions(address target) external onlyAuthorized {
+        _configureSlashingManagerPermissions(target);
     }
 
-    function wireFeeManager(address target) external onlyAuthorized {
-        _wireFeeManager(target);
+    function configureFeeManagerPermissions(address target) external onlyAuthorized {
+        _configureFeeManagerPermissions(target);
     }
 
     // -------------------------------------------------------------------------
-    // Internal Wiring Helpers (single-selector pattern)
+    // Internal Permission Configuration Helpers (single-selector pattern)
     // -------------------------------------------------------------------------
-    function _wireNOTAToken(address target) internal {
+    function _configureNOTATokenPermissions(address target) internal {
         _setTargetFunctionRole(target, bytes4(keccak256("mint(address,uint256)")), ROLE_OPERATOR);
         _setTargetFunctionRole(target, bytes4(keccak256("burn(address,uint256)")), ROLE_OPERATOR);
         _setTargetFunctionRole(target, bytes4(keccak256("pause()")), ROLE_PAUSER);
         _setTargetFunctionRole(target, bytes4(keccak256("unpause()")), ROLE_PAUSER);
     }
 
-    function _wireVeNOTA(address target) internal {
+    function _configureVeNOTAPermissions(address target) internal {
         _setTargetFunctionRole(target, bytes4(keccak256("pause()")), ROLE_PAUSER);
         _setTargetFunctionRole(target, bytes4(keccak256("unpause()")), ROLE_PAUSER);
     }
 
-    function _wireValidatorStaking(address target) internal {
+    function _configureValidatorStakingPermissions(address target) internal {
         _setTargetFunctionRole(target, bytes4(keccak256("slash(address,uint256)")), ROLE_SLASHING_ARBITRATOR);
         _setTargetFunctionRole(target, bytes4(keccak256("accrueRewards(address,uint256)")), ROLE_OPERATOR);
         _setTargetFunctionRole(target, bytes4(keccak256("recordVerification(address)")), ROLE_OPERATOR);
@@ -119,7 +119,7 @@ contract NotareumAccessManager is AccessManager {
         _setTargetFunctionRole(target, bytes4(keccak256("unpause()")), ROLE_PAUSER);
     }
 
-    function _wireNotareumNotaRegistry(address target) internal {
+    function _configureNotaRegistryPermissions(address target) internal {
         _setTargetFunctionRole(target, bytes4(keccak256("setVerificationStatus(bytes32,uint8)")), ROLE_OPERATOR);
         _setTargetFunctionRole(target, bytes4(keccak256("setAliasFee(uint256)")), ROLE_PROTOCOL_ADMIN);
         _setTargetFunctionRole(target, bytes4(keccak256("setFeeCollector(address)")), ROLE_PROTOCOL_ADMIN);
@@ -129,13 +129,13 @@ contract NotareumAccessManager is AccessManager {
         _setTargetFunctionRole(target, bytes4(keccak256("unpause()")), ROLE_PAUSER);
     }
 
-    function _wireVerificationEngine(address target) internal {
+    function _configureVerificationEnginePermissions(address target) internal {
         _setTargetFunctionRole(target, bytes4(keccak256("setFeeManager(address)")), ROLE_PROTOCOL_ADMIN);
         _setTargetFunctionRole(target, bytes4(keccak256("pause()")), ROLE_PAUSER);
         _setTargetFunctionRole(target, bytes4(keccak256("unpause()")), ROLE_PAUSER);
     }
 
-    function _wireSlashingManager(address target) internal {
+    function _configureSlashingManagerPermissions(address target) internal {
         _setTargetFunctionRole(target, bytes4(keccak256("resolveDispute(uint256,bool)")), ROLE_SLASHING_ARBITRATOR);
         _setTargetFunctionRole(target, bytes4(keccak256("dismissDispute(uint256)")), ROLE_SLASHING_ARBITRATOR);
         _setTargetFunctionRole(target, bytes4(keccak256("setBurnAddress(address)")), ROLE_PROTOCOL_ADMIN);
@@ -143,7 +143,7 @@ contract NotareumAccessManager is AccessManager {
         _setTargetFunctionRole(target, bytes4(keccak256("unpause()")), ROLE_PAUSER);
     }
 
-    function _wireFeeManager(address target) internal {
+    function _configureFeeManagerPermissions(address target) internal {
         _setTargetFunctionRole(target, bytes4(keccak256("setBurnRate(uint256)")), ROLE_PROTOCOL_ADMIN);
         _setTargetFunctionRole(target, bytes4(keccak256("setTreasuryRate(uint256)")), ROLE_PROTOCOL_ADMIN);
         _setTargetFunctionRole(target, bytes4(keccak256("setTreasury(address)")), ROLE_PROTOCOL_ADMIN);

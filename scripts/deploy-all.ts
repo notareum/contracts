@@ -11,7 +11,7 @@
  * 6. FeeManager (NOTAToken, burnAddress, treasury, AccessManager)
  * 7. SlashingManager (NOTAToken, ValidatorStaking, burnAddress, AccessManager)
  * 8. VerificationEngine (NOTAToken, NotaRegistry, ValidatorStaking, FeeManager, AccessManager)
- * 9. Wire all contracts via AccessManager.wireAllContracts()
+ * 9. Configure permissions for all contracts via AccessManager.configureAllPermissions()
  *
  * Usage:
  *   npx hardhat run scripts/deploy-all.ts --network <network>
@@ -97,9 +97,9 @@ async function main() {
   const engineAddr = await engine.getAddress();
   console.log("   VerificationEngine:", engineAddr);
 
-  // 9. Wire all contracts
-  console.log("\n9. Wiring all contracts...");
-  const tx = await accessManager.wireAllContracts(
+  // 9. Configure permissions for all contracts
+  console.log("\n9. Configuring permissions for all contracts...");
+  const tx = await accessManager.configureAllPermissions(
     notaAddr,
     veNotaAddr,
     stakingAddr,
@@ -109,7 +109,7 @@ async function main() {
     feeManagerAddr
   );
   await tx.wait();
-  console.log("   Wiring complete.");
+  console.log("   Permission configuration complete.");
 
   // Summary
   console.log("\n========================================");
