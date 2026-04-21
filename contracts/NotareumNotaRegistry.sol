@@ -20,14 +20,26 @@ contract NotareumNotaRegistry is Pausable, AccessManaged {
     // -------------------------------------------------------------------------
     // Types
     // -------------------------------------------------------------------------
-    enum ResourceType { ADDRESS, TRANSACTION, CONTRACT, IPFS, NFT, METADATA }
+
+    // Well-known resource type constants (initial set)
+    uint8 public constant TYPE_ADDRESS     = 0;
+    uint8 public constant TYPE_TRANSACTION = 1;
+    uint8 public constant TYPE_CONTRACT    = 2;
+    uint8 public constant TYPE_IPFS        = 3;
+    uint8 public constant TYPE_NFT         = 4;
+    uint8 public constant TYPE_METADATA    = 5;
+
+    // Governance-managed type registry
+    mapping(uint8 => bool) public validResourceTypes;
+    mapping(uint8 => string) public resourceTypeNames;
+    uint8 public resourceTypeCount;
 
     enum VerificationStatus { UNVERIFIED, PENDING, VERIFIED, DISPUTED, REVOKED }
 
     enum VerificationLevel { BASIC, ENHANCED, INSTITUTIONAL }
 
     struct NotaResource {
-        ResourceType resourceType;
+        uint8 resourceType;
         uint256 chainId;
         bytes identifier;
         bytes32 proofHash;
@@ -71,7 +83,7 @@ contract NotareumNotaRegistry is Pausable, AccessManaged {
     event ResourceRegistered(
         bytes32 indexed resourceId,
         address indexed owner,
-        ResourceType resourceType,
+        uint8 resourceType,
         uint256 chainId
     );
     event ResourceUpdated(bytes32 indexed resourceId, bytes32 newProofHash);
@@ -86,6 +98,8 @@ contract NotareumNotaRegistry is Pausable, AccessManaged {
     event FeeCollectorUpdated(address newCollector);
     event ContractPaused(address indexed by);
     event ContractUnpaused(address indexed by);
+    event ResourceTypeAdded(uint8 indexed typeId, string name);
+    event ResourceTypeRemoved(uint8 indexed typeId);
 
     // -------------------------------------------------------------------------
     // Constructor
@@ -107,6 +121,41 @@ contract NotareumNotaRegistry is Pausable, AccessManaged {
         nota = IERC20(_nota);
         aliasFee = _aliasFee;
         feeCollector = _feeCollector;
+
+        _registerType(TYPE_ADDRESS,     "ADDRESS");
+        _registerType(TYPE_TRANSACTION, "TRANSACTION");
+        _registerType(TYPE_CONTRACT,    "CONTRACT");
+        _registerType(TYPE_IPFS,        "IPFS");
+        _registerType(TYPE_NFT,         "NFT");
+        _registerType(TYPE_METADATA,    "METADATA");
+    }
+
+    // -------------------------------------------------------------------------
+    // Governance: Resource Type Registry
+    // -------------------------------------------------------------------------
+    /**
+     * @notice Adds a new resource type to the registry. Restricted to authorized roles.
+     * @param typeId The uint8 identifier for the new type.
+     * @param name The human-readable name for the type.
+     */
+    function addResourceType(uint8 typeId, string calldata name) external restricted {
+        require(!validResourceTypes[typeId], "Type already exists");
+        validResourceTypes[typeId] = true;
+        resourceTypeNames[typeId] = name;
+        resourceTypeCount++;
+        emit ResourceTypeAdded(typeId, name);
+    }
+
+    /**
+     * @notice Removes a resource type from the registry. Restricted to authorized roles.
+     * @param typeId The uint8 identifier of the type to remove.
+     */
+    function removeResourceType(uint8 typeId) external restricted {
+        require(validResourceTypes[typeId], "Type does not exist");
+        validResourceTypes[typeId] = false;
+        delete resourceTypeNames[typeId];
+        resourceTypeCount--;
+        emit ResourceTypeRemoved(typeId);
     }
 
     // -------------------------------------------------------------------------
@@ -114,7 +163,7 @@ contract NotareumNotaRegistry is Pausable, AccessManaged {
     // -------------------------------------------------------------------------
     /**
      * @notice Registers a new .nota resource on-chain.
-     * @param resourceType The type of resource.
+     * @param resourceType The type of resource (must be a valid registered type).
      * @param chainId The chain ID the resource exists on.
      * @param identifier Raw identifier bytes (address, tx hash, CID, etc.).
      * @param proofHash A hash of off-chain proof material.
@@ -122,13 +171,14 @@ contract NotareumNotaRegistry is Pausable, AccessManaged {
      * @return resourceId The keccak256-derived resource ID.
      */
     function register(
-        ResourceType resourceType,
+        uint8 resourceType,
         uint256 chainId,
         bytes calldata identifier,
         bytes32 proofHash,
         string calldata alias_
     ) external whenNotPaused returns (bytes32 resourceId) {
         if (identifier.length == 0) revert EmptyIdentifier();
+        require(validResourceTypes[resourceType], "Invalid resource type");
 
         resourceId = _computeResourceId(resourceType, chainId, identifier);
         if (_resources[resourceId].registeredAt != 0) revert ResourceAlreadyExists(resourceId);
@@ -281,7 +331,7 @@ contract NotareumNotaRegistry is Pausable, AccessManaged {
      * @param identifier The identifier bytes.
      * @return resourceId The keccak256 resource ID.
      */
-    function computeResourceId(ResourceType resourceType, uint256 chainId, bytes calldata identifier)
+    function computeResourceId(uint8 resourceType, uint256 chainId, bytes calldata identifier)
         external
         pure
         returns (bytes32 resourceId)
@@ -292,7 +342,7 @@ contract NotareumNotaRegistry is Pausable, AccessManaged {
     // -------------------------------------------------------------------------
     // Internal Helpers
     // -------------------------------------------------------------------------
-    function _computeResourceId(ResourceType resourceType, uint256 chainId, bytes memory identifier)
+    function _computeResourceId(uint8 resourceType, uint256 chainId, bytes memory identifier)
         internal
         pure
         returns (bytes32)
@@ -315,5 +365,12 @@ contract NotareumNotaRegistry is Pausable, AccessManaged {
         _aliasToResourceId[alias_] = resourceId;
 
         emit AliasRegistered(resourceId, alias_);
+    }
+
+    function _registerType(uint8 typeId, string memory name) internal {
+        validResourceTypes[typeId] = true;
+        resourceTypeNames[typeId] = name;
+        resourceTypeCount++;
+        emit ResourceTypeAdded(typeId, name);
     }
 }

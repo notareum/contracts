@@ -5,7 +5,7 @@ import { loadFixture } from "@nomicfoundation/hardhat-toolbox/network-helpers";
 import { parseEther } from "ethers";
 
 describe("NotaRegistry", function () {
-  // ResourceType enum values
+  // Resource type constants matching the contract's uint8 constants
   const ResourceType = {
     ADDRESS: 0,
     TRANSACTION: 1,
@@ -53,6 +53,16 @@ describe("NotaRegistry", function () {
     await accessManager.setTargetFunctionRole(
       registryAddr,
       [registry.interface.getFunction("setFeeCollector")!.selector],
+      1
+    );
+    await accessManager.setTargetFunctionRole(
+      registryAddr,
+      [registry.interface.getFunction("addResourceType")!.selector],
+      1
+    );
+    await accessManager.setTargetFunctionRole(
+      registryAddr,
+      [registry.interface.getFunction("removeResourceType")!.selector],
       1
     );
     await accessManager.setTargetFunctionRole(
@@ -374,6 +384,106 @@ describe("NotaRegistry", function () {
     it("unauthorized cannot pause", async function () {
       const { registry, user1 } = await loadFixture(deployFixture);
       await expect(registry.connect(user1).pause())
+        .to.be.revertedWithCustomError(registry, "AccessManagedUnauthorized");
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Resource Type Registry (Governance)
+  // -------------------------------------------------------------------------
+  describe("Resource Type Registry", function () {
+    it("initial 6 resource types are registered in constructor", async function () {
+      const { registry } = await loadFixture(deployFixture);
+      expect(await registry.validResourceTypes(0)).to.equal(true);
+      expect(await registry.validResourceTypes(1)).to.equal(true);
+      expect(await registry.validResourceTypes(2)).to.equal(true);
+      expect(await registry.validResourceTypes(3)).to.equal(true);
+      expect(await registry.validResourceTypes(4)).to.equal(true);
+      expect(await registry.validResourceTypes(5)).to.equal(true);
+      expect(await registry.resourceTypeCount()).to.equal(6);
+    });
+
+    it("addResourceType adds a new type and emits ResourceTypeAdded", async function () {
+      const { registry } = await loadFixture(deployFixture);
+      const newTypeId = 10;
+      const newTypeName = "DOMAIN";
+
+      await expect(registry.addResourceType(newTypeId, newTypeName))
+        .to.emit(registry, "ResourceTypeAdded")
+        .withArgs(newTypeId, newTypeName);
+
+      expect(await registry.validResourceTypes(newTypeId)).to.equal(true);
+      expect(await registry.resourceTypeNames(newTypeId)).to.equal(newTypeName);
+      expect(await registry.resourceTypeCount()).to.equal(7);
+    });
+
+    it("can register a resource with a newly added type", async function () {
+      const { registry, user1 } = await loadFixture(deployFixture);
+      const newTypeId = 20;
+      await registry.addResourceType(newTypeId, "CUSTOM");
+
+      const identifier = ethers.toUtf8Bytes("custom-resource-123");
+      await expect(
+        registry.connect(user1).register(newTypeId, 1n, identifier, ethers.hexlify(ethers.randomBytes(32)), "")
+      ).to.not.be.reverted;
+
+      const resourceId = await registry.computeResourceId(newTypeId, 1n, identifier);
+      const resource = await registry.getResource(resourceId);
+      expect(resource.resourceType).to.equal(newTypeId);
+    });
+
+    it("removeResourceType removes a type and emits ResourceTypeRemoved", async function () {
+      const { registry } = await loadFixture(deployFixture);
+
+      await expect(registry.removeResourceType(ResourceType.METADATA))
+        .to.emit(registry, "ResourceTypeRemoved")
+        .withArgs(ResourceType.METADATA);
+
+      expect(await registry.validResourceTypes(ResourceType.METADATA)).to.equal(false);
+      expect(await registry.resourceTypeCount()).to.equal(5);
+    });
+
+    it("addResourceType reverts on duplicate type id", async function () {
+      const { registry } = await loadFixture(deployFixture);
+      await expect(registry.addResourceType(ResourceType.ADDRESS, "DUPLICATE"))
+        .to.be.revertedWith("Type already exists");
+    });
+
+    it("register reverts with invalid (unregistered) resource type", async function () {
+      const { registry, user1 } = await loadFixture(deployFixture);
+      const invalidTypeId = 99;
+      const identifier = ethers.toUtf8Bytes("invalid-type-resource");
+
+      await expect(
+        registry.connect(user1).register(invalidTypeId, 1n, identifier, ethers.hexlify(ethers.randomBytes(32)), "")
+      ).to.be.revertedWith("Invalid resource type");
+    });
+
+    it("register reverts with removed resource type", async function () {
+      const { registry, user1 } = await loadFixture(deployFixture);
+      await registry.removeResourceType(ResourceType.NFT);
+
+      const identifier = ethers.toUtf8Bytes("nft-resource");
+      await expect(
+        registry.connect(user1).register(ResourceType.NFT, 1n, identifier, ethers.hexlify(ethers.randomBytes(32)), "")
+      ).to.be.revertedWith("Invalid resource type");
+    });
+
+    it("removeResourceType reverts on non-existent type", async function () {
+      const { registry } = await loadFixture(deployFixture);
+      await expect(registry.removeResourceType(99))
+        .to.be.revertedWith("Type does not exist");
+    });
+
+    it("unauthorized caller cannot addResourceType", async function () {
+      const { registry, user1 } = await loadFixture(deployFixture);
+      await expect(registry.connect(user1).addResourceType(50, "UNAUTHORIZED"))
+        .to.be.revertedWithCustomError(registry, "AccessManagedUnauthorized");
+    });
+
+    it("unauthorized caller cannot removeResourceType", async function () {
+      const { registry, user1 } = await loadFixture(deployFixture);
+      await expect(registry.connect(user1).removeResourceType(ResourceType.ADDRESS))
         .to.be.revertedWithCustomError(registry, "AccessManagedUnauthorized");
     });
   });

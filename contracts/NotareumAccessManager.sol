@@ -123,6 +123,8 @@ contract NotareumAccessManager is AccessManager {
         _setTargetFunctionRole(target, bytes4(keccak256("setVerificationStatus(bytes32,uint8)")), ROLE_OPERATOR);
         _setTargetFunctionRole(target, bytes4(keccak256("setAliasFee(uint256)")), ROLE_PROTOCOL_ADMIN);
         _setTargetFunctionRole(target, bytes4(keccak256("setFeeCollector(address)")), ROLE_PROTOCOL_ADMIN);
+        _setTargetFunctionRole(target, bytes4(keccak256("addResourceType(uint8,string)")), ROLE_PROTOCOL_ADMIN);
+        _setTargetFunctionRole(target, bytes4(keccak256("removeResourceType(uint8)")), ROLE_PROTOCOL_ADMIN);
         _setTargetFunctionRole(target, bytes4(keccak256("pause()")), ROLE_PAUSER);
         _setTargetFunctionRole(target, bytes4(keccak256("unpause()")), ROLE_PAUSER);
     }
