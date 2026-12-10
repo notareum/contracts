@@ -8,10 +8,17 @@
  * 3. VeNOTA (NOTAToken, AccessManager)
  * 4. ValidatorStaking (NOTAToken, AccessManager)
  * 5. NotaRegistry (NOTAToken, aliasFee, feeCollector, AccessManager)
- * 6. FeeManager (NOTAToken, burnAddress, treasury, AccessManager)
- * 7. SlashingManager (NOTAToken, ValidatorStaking, burnAddress, AccessManager)
- * 8. VerificationEngine (NOTAToken, NotaRegistry, ValidatorStaking, FeeManager, AccessManager)
- * 9. Configure permissions for all contracts via AccessManager.configureAllPermissions()
+ * 6. ConformanceGate (NotaRegistry), then NotaRegistry.setConformanceGate(ConformanceGate)
+ * 7. FeeManager (NOTAToken, burnAddress, treasury, AccessManager)
+ * 8. SlashingManager (NOTAToken, ValidatorStaking, burnAddress, AccessManager)
+ * 9. VerificationEngine (NOTAToken, NotaRegistry, ValidatorStaking, FeeManager, AccessManager)
+ * 10. Configure permissions for all contracts via AccessManager.configureAllPermissions()
+ *
+ * The first gate is set in step 6, while setConformanceGate still answers to the deployer
+ * as admin. From step 10 on it is restricted to ROLE_PROTOCOL_ADMIN, which governance is
+ * expected to hold behind a timelock of at least 7 days (protocol/v1.1/07-governance).
+ * This script grants no roles: ROLE_OPERATOR for the VerificationEngine and the
+ * SlashingManager, and every other role, are granted separately.
  *
  * Usage:
  *   npx hardhat run scripts/deploy-all.ts --network <network>
@@ -73,32 +80,42 @@ async function main() {
   const registryAddr = await registry.getAddress();
   console.log("   NotaRegistry:", registryAddr);
 
-  // 6. FeeManager
-  console.log("6. Deploying FeeManager...");
+  // 6. ConformanceGate, bound to the registry, then installed on it
+  console.log("6. Deploying ConformanceGate...");
+  const ConformanceGate = await ethers.getContractFactory("NotareumConformanceGate");
+  const gate = await ConformanceGate.deploy(registryAddr);
+  await gate.waitForDeployment();
+  const gateAddr = await gate.getAddress();
+  console.log("   ConformanceGate:", gateAddr, "(ruleset", (await gate.RULESET()).toString() + ")");
+  await (await registry.setConformanceGate(gateAddr)).wait();
+  console.log("   NotaRegistry now mints through the gate.");
+
+  // 7. FeeManager
+  console.log("7. Deploying FeeManager...");
   const FeeManager = await ethers.getContractFactory("NotareumFeeManager");
   const feeManager = await FeeManager.deploy(notaAddr, BURN_ADDRESS, deployerAddr, amAddr);
   await feeManager.waitForDeployment();
   const feeManagerAddr = await feeManager.getAddress();
   console.log("   FeeManager:", feeManagerAddr);
 
-  // 7. SlashingManager
-  console.log("7. Deploying SlashingManager...");
+  // 8. SlashingManager
+  console.log("8. Deploying SlashingManager...");
   const SlashingManager = await ethers.getContractFactory("NotareumSlashingManager");
   const slashing = await SlashingManager.deploy(notaAddr, stakingAddr, BURN_ADDRESS, amAddr);
   await slashing.waitForDeployment();
   const slashingAddr = await slashing.getAddress();
   console.log("   SlashingManager:", slashingAddr);
 
-  // 8. VerificationEngine
-  console.log("8. Deploying VerificationEngine...");
+  // 9. VerificationEngine
+  console.log("9. Deploying VerificationEngine...");
   const VerificationEngine = await ethers.getContractFactory("NotareumVerificationEngine");
   const engine = await VerificationEngine.deploy(notaAddr, registryAddr, stakingAddr, feeManagerAddr, amAddr);
   await engine.waitForDeployment();
   const engineAddr = await engine.getAddress();
   console.log("   VerificationEngine:", engineAddr);
 
-  // 9. Configure permissions for all contracts
-  console.log("\n9. Configuring permissions for all contracts...");
+  // 10. Configure permissions for all contracts
+  console.log("\n10. Configuring permissions for all contracts...");
   const tx = await accessManager.configureAllPermissions(
     notaAddr,
     veNotaAddr,
@@ -120,6 +137,7 @@ async function main() {
   console.log("VeNOTA:               ", veNotaAddr);
   console.log("ValidatorStaking:     ", stakingAddr);
   console.log("NotaRegistry:         ", registryAddr);
+  console.log("ConformanceGate:      ", gateAddr);
   console.log("FeeManager:           ", feeManagerAddr);
   console.log("SlashingManager:      ", slashingAddr);
   console.log("VerificationEngine:   ", engineAddr);
