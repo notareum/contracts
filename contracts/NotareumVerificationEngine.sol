@@ -7,13 +7,15 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {NotareumNotaRegistry} from "./NotareumNotaRegistry.sol";
 import {NotareumValidatorStaking} from "./NotareumValidatorStaking.sol";
+import {NotaStatus, VerificationLevel} from "./NotareumNotaTypes.sol";
 
 /**
  * @title VerificationEngine
  * @author Notareum Labs
- * @notice Core verification logic for the Notareum Protocol. Users request
- *         verification for registered resources; staked validators submit
- *         attestations; quorum determines the outcome.
+ * @notice Core verification logic for the Notareum Protocol. Any account may
+ *         request verification of a minted file, identified by its notaId; staked
+ *         validators submit attestations; quorum determines the outcome. An approved
+ *         file becomes VERIFIED and canonical for its resource.
  * @dev Quorum: BASIC=3, ENHANCED=7, INSTITUTIONAL=15.
  *      Approval threshold: 67% for BASIC, 75% for ENHANCED/INSTITUTIONAL.
  * @custom:security-contact security@notareum.com
@@ -24,10 +26,8 @@ contract NotareumVerificationEngine is Pausable, AccessManaged {
     // -------------------------------------------------------------------------
     // Types
     // -------------------------------------------------------------------------
-    enum VerificationLevel { BASIC, ENHANCED, INSTITUTIONAL }
-
     struct VerificationRequest {
-        bytes32 resourceId;
+        bytes32 notaId;
         VerificationLevel level;
         address requester;
         uint256 feeDeposited;
@@ -71,7 +71,7 @@ contract NotareumVerificationEngine is Pausable, AccessManaged {
     uint256 private _nextRequestId;
 
     mapping(uint256 => VerificationRequest) private _requests;
-    // resourceId -> requestId (active request; 0 = none)
+    // notaId -> requestId (active request; 0 = none)
     mapping(bytes32 => uint256) private _activeRequest;
     // requestId -> validator -> voted?
     mapping(uint256 => mapping(address => bool)) private _voted;
@@ -82,8 +82,8 @@ contract NotareumVerificationEngine is Pausable, AccessManaged {
     // Custom Errors
     // -------------------------------------------------------------------------
     error ZeroAddress();
-    error ResourceNotFound(bytes32 resourceId);
-    error AlreadyPendingVerification(bytes32 resourceId);
+    error NotVerifiable(bytes32 notaId);
+    error AlreadyPendingVerification(bytes32 notaId);
     error NotAValidator(address validator);
     error AlreadyVoted(uint256 requestId, address validator);
     error RequestAlreadyResolved(uint256 requestId);
@@ -94,7 +94,7 @@ contract NotareumVerificationEngine is Pausable, AccessManaged {
     // -------------------------------------------------------------------------
     event VerificationRequested(
         uint256 indexed requestId,
-        bytes32 indexed resourceId,
+        bytes32 indexed notaId,
         VerificationLevel level,
         address requester,
         uint256 fee
@@ -106,7 +106,7 @@ contract NotareumVerificationEngine is Pausable, AccessManaged {
     );
     event VerificationResolved(
         uint256 indexed requestId,
-        bytes32 indexed resourceId,
+        bytes32 indexed notaId,
         bool verified,
         uint256 approvals,
         uint256 rejections
@@ -146,19 +146,22 @@ contract NotareumVerificationEngine is Pausable, AccessManaged {
     // Core Functions
     // -------------------------------------------------------------------------
     /**
-     * @notice Requests verification for a registered resource.
-     * @param resourceId The resource ID to verify.
+     * @notice Requests verification of a minted file. Any account may submit and pay;
+     *         it need not be the issuer.
+     * @dev The file must be REGISTERED, not expired, and its issuer's head for the
+     *      resource, and the resource must have no canonical file from another issuer.
+     *      Otherwise reverts with `NotVerifiable`.
+     * @param notaId The file to verify.
      * @param level The desired verification level.
      * @return requestId The new verification request ID.
      */
-    function requestVerification(bytes32 resourceId, VerificationLevel level)
+    function requestVerification(bytes32 notaId, VerificationLevel level)
         external
         whenNotPaused
         returns (uint256 requestId)
     {
-        NotareumNotaRegistry.NotaResource memory res = registry.getResource(resourceId);
-        if (res.registeredAt == 0) revert ResourceNotFound(resourceId);
-        if (_activeRequest[resourceId] != 0) revert AlreadyPendingVerification(resourceId);
+        if (_activeRequest[notaId] != 0) revert AlreadyPendingVerification(notaId);
+        if (!registry.isVerifiable(notaId)) revert NotVerifiable(notaId);
 
         uint256 fee = _feeForLevel(level);
         nota.safeTransferFrom(msg.sender, address(this), fee);
@@ -166,7 +169,7 @@ contract NotareumVerificationEngine is Pausable, AccessManaged {
         requestId = ++_nextRequestId;
 
         _requests[requestId] = VerificationRequest({
-            resourceId: resourceId,
+            notaId: notaId,
             level: level,
             requester: msg.sender,
             feeDeposited: fee,
@@ -174,23 +177,23 @@ contract NotareumVerificationEngine is Pausable, AccessManaged {
             rejections: 0,
             resolved: false
         });
-        _activeRequest[resourceId] = requestId;
+        _activeRequest[notaId] = requestId;
 
         // Update status to PENDING
-        registry.setVerificationStatus(resourceId, NotareumNotaRegistry.VerificationStatus.PENDING);
+        registry.setStatus(notaId, NotaStatus.PENDING);
 
-        emit VerificationRequested(requestId, resourceId, level, msg.sender, fee);
+        emit VerificationRequested(requestId, notaId, level, msg.sender, fee);
     }
 
     /**
      * @notice Submits an attestation vote for a pending verification request.
-     * @param resourceId The resource ID being verified.
+     * @param notaId The file being verified.
      * @param approved True to approve, false to reject.
      */
-    function submitAttestation(bytes32 resourceId, bool approved) external whenNotPaused {
+    function submitAttestation(bytes32 notaId, bool approved) external whenNotPaused {
         if (!staking.isValidator(msg.sender)) revert NotAValidator(msg.sender);
 
-        uint256 requestId = _activeRequest[resourceId];
+        uint256 requestId = _activeRequest[notaId];
         if (requestId == 0) revert RequestNotFound(0);
 
         VerificationRequest storage req = _requests[requestId];
@@ -218,19 +221,19 @@ contract NotareumVerificationEngine is Pausable, AccessManaged {
     // View Functions
     // -------------------------------------------------------------------------
     /**
-     * @notice Returns attestation counts for a resource's active request.
-     * @param resourceId The resource ID.
+     * @notice Returns attestation counts for a file's active request.
+     * @param notaId The file.
      * @return requestId The active request ID (0 if none).
      * @return approvals Number of approval votes.
      * @return rejections Number of rejection votes.
      * @return resolved Whether the request has been resolved.
      */
-    function getAttestations(bytes32 resourceId)
+    function getAttestations(bytes32 notaId)
         external
         view
         returns (uint256 requestId, uint256 approvals, uint256 rejections, bool resolved)
     {
-        requestId = _activeRequest[resourceId];
+        requestId = _activeRequest[notaId];
         if (requestId == 0) return (0, 0, 0, false);
         VerificationRequest memory req = _requests[requestId];
         return (requestId, req.approvals, req.rejections, req.resolved);
@@ -286,15 +289,22 @@ contract NotareumVerificationEngine is Pausable, AccessManaged {
         uint256 threshold = _thresholdForLevel(req.level);
         bool verified = (req.approvals * BPS_DENOM) / total >= threshold;
 
+        // Requests from two issuers can be open for one resource at the same time. The
+        // first to be approved takes the canonical slot. A later approval cannot produce
+        // a second verified file, so it resolves as not verified.
+        if (verified && registry.canonicalHeldByOther(req.notaId)) verified = false;
+
         req.resolved = true;
-        delete _activeRequest[req.resourceId];
+        delete _activeRequest[req.notaId];
 
         if (verified) {
-            registry.setVerificationStatus(req.resourceId, NotareumNotaRegistry.VerificationStatus.VERIFIED);
+            // Records the level, makes the file canonical for its resource, and supersedes
+            // the issuer's previously verified file if there is one.
+            registry.setVerified(req.notaId, req.level);
             // Distribute fee to approving validators
             _distributeRewards(requestId, req);
         } else {
-            registry.setVerificationStatus(req.resourceId, NotareumNotaRegistry.VerificationStatus.UNVERIFIED);
+            registry.setStatus(req.notaId, NotaStatus.REGISTERED);
             // Partial refund to requester
             uint256 refund = (req.feeDeposited * REJECTION_REFUND_BPS) / BPS_DENOM;
             if (refund > 0) {
@@ -307,7 +317,7 @@ contract NotareumVerificationEngine is Pausable, AccessManaged {
             }
         }
 
-        emit VerificationResolved(requestId, req.resourceId, verified, req.approvals, req.rejections);
+        emit VerificationResolved(requestId, req.notaId, verified, req.approvals, req.rejections);
     }
 
     function _distributeRewards(uint256 requestId, VerificationRequest storage req) internal {
