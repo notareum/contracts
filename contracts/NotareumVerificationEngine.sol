@@ -7,6 +7,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {NotareumNotaRegistry} from "./NotareumNotaRegistry.sol";
 import {NotareumValidatorStaking} from "./NotareumValidatorStaking.sol";
+import {NotareumFeeManager} from "./NotareumFeeManager.sol";
 import {NotaStatus, VerificationLevel} from "./NotareumNotaTypes.sol";
 
 /**
@@ -66,6 +67,9 @@ contract NotareumVerificationEngine is Pausable, AccessManaged {
     NotareumValidatorStaking public immutable staking;
 
     /// @notice Address of the FeeManager for fee routing.
+    /// @dev Must be a NotareumFeeManager on which this contract holds ROLE_OPERATOR:
+    ///      the unrefunded part of a rejected request's fee is paid in through its
+    ///      `collectFee`, and a rejection cannot resolve while that call reverts.
     address public feeManager;
 
     uint256 private _nextRequestId;
@@ -310,10 +314,17 @@ contract NotareumVerificationEngine is Pausable, AccessManaged {
             if (refund > 0) {
                 nota.safeTransfer(req.requester, refund);
             }
-            // Remaining fee goes to feeManager
+            // The remaining fee goes to the fee manager through collectFee, so that it
+            // is counted in its pendingFees. A plain transfer would leave it there with
+            // no way to distribute it.
             uint256 remaining = req.feeDeposited - refund;
             if (remaining > 0) {
-                nota.safeTransfer(feeManager, remaining);
+                nota.forceApprove(feeManager, remaining);
+                NotareumFeeManager(feeManager).collectFee(
+                    address(this),
+                    remaining,
+                    NotareumFeeManager.FeeType.VERIFICATION
+                );
             }
         }
 

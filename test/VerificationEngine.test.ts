@@ -1,5 +1,6 @@
 import type {
   NotareumVerificationEngine,
+  NotareumFeeManager,
   NotareumNotaRegistry,
   NotareumValidatorStaking,
   NotareumNOTAToken,
@@ -27,6 +28,7 @@ describe("VerificationEngine", function () {
   const FEE_ENHANCED = parseEther("500");
   const FEE_INSTITUTIONAL = parseEther("2000");
   const QUORUM_BASIC = 3;
+  const BURN_ADDRESS = "0x000000000000000000000000000000000000dEaD";
 
   // A contract address that two issuers make competing claims about.
   const CONTESTED = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed";
@@ -34,7 +36,7 @@ describe("VerificationEngine", function () {
 
   async function deployFixture() {
     const signers = await ethers.getSigners();
-    const [deployer, requester, feeManagerAddr, ...validators] = signers;
+    const [deployer, requester, treasury, ...validators] = signers;
 
     const AccessManager = await ethers.getContractFactory("NotareumAccessManager");
     const accessManager = await AccessManager.deploy(deployer.address) as unknown as NotareumAccessManager;
@@ -56,12 +58,23 @@ describe("VerificationEngine", function () {
     const gate = await ConformanceGate.deploy(registryAddr) as unknown as NotareumConformanceGate;
     await registry.setConformanceGate(await gate.getAddress());
 
+    // The real fee manager, not a stand-in address: the engine pays the unrefunded
+    // part of a rejected fee in through its collectFee.
+    const FeeManager = await ethers.getContractFactory("NotareumFeeManager");
+    const feeManager = await FeeManager.deploy(
+      notaAddr,
+      BURN_ADDRESS,
+      treasury.address,
+      amAddr
+    ) as unknown as NotareumFeeManager;
+    const feeManagerAddr = await feeManager.getAddress();
+
     const VerificationEngine = await ethers.getContractFactory("NotareumVerificationEngine");
     const engine = await VerificationEngine.deploy(
       notaAddr,
       registryAddr,
       stakingAddr,
-      feeManagerAddr.address, // feeManager placeholder
+      feeManagerAddr,
       amAddr
     ) as unknown as NotareumVerificationEngine;
     const engineAddr = await engine.getAddress();
@@ -70,9 +83,10 @@ describe("VerificationEngine", function () {
     await accessManager.configureValidatorStakingPermissions(stakingAddr);
     await accessManager.configureNotaRegistryPermissions(registryAddr);
     await accessManager.configureVerificationEnginePermissions(engineAddr);
+    await accessManager.configureFeeManagerPermissions(feeManagerAddr);
 
-    // The engine is an operator: it moves files through the registry lifecycle and
-    // records validators' daily verification counts.
+    // The engine is an operator: it moves files through the registry lifecycle,
+    // records validators' daily verification counts, and pays fees into the fee manager.
     await accessManager.grantRole(ROLE.OPERATOR, engineAddr, 0);
     await accessManager.grantRole(ROLE.OPERATOR, deployer.address, 0);
     await accessManager.grantRole(ROLE.PAUSER, deployer.address, 0);
@@ -113,7 +127,8 @@ describe("VerificationEngine", function () {
       accessManager,
       deployer,
       requester,
-      feeManagerAddr,
+      treasury,
+      feeManager,
       validators: validators.slice(0, 20),
       issuerA,
       issuerB,
@@ -380,16 +395,77 @@ describe("VerificationEngine", function () {
 
     it("partial refund to requester on rejection, remainder to the fee manager", async function () {
       const ctx = await loadFixture(deployFixture);
-      const { engine, nota, requester, feeManagerAddr, notaId } = ctx;
+      const { engine, nota, requester, feeManager, notaId } = ctx;
+      const feeManagerAddr = await feeManager.getAddress();
+      const engineAddr = await engine.getAddress();
       const balBefore = await nota.balanceOf(requester.address);
-      const feeManagerBefore = await nota.balanceOf(feeManagerAddr.address);
       await engine.connect(requester).requestVerification(notaId, Level.BASIC);
       await vote(ctx, notaId, 1, 2);
 
       // 50% refund of FEE_BASIC
       const refund = FEE_BASIC / 2n;
+      const remainder = FEE_BASIC - refund;
       expect(await nota.balanceOf(requester.address)).to.equal(balBefore - FEE_BASIC + refund);
-      expect(await nota.balanceOf(feeManagerAddr.address)).to.equal(feeManagerBefore + FEE_BASIC - refund);
+      expect(await nota.balanceOf(feeManagerAddr)).to.equal(remainder);
+      // The engine keeps nothing, and leaves the fee manager no allowance to draw on.
+      expect(await nota.balanceOf(engineAddr)).to.equal(0n);
+      expect(await nota.allowance(engineAddr, feeManagerAddr)).to.equal(0n);
+    });
+
+    it("the remainder of a rejected fee is counted by the fee manager and can be distributed", async function () {
+      const ctx = await loadFixture(deployFixture);
+      const { engine, nota, requester, feeManager, treasury, validators, notaId } = ctx;
+      const engineAddr = await engine.getAddress();
+      await engine.connect(requester).requestVerification(notaId, Level.BASIC);
+
+      const remainder = FEE_BASIC / 2n;
+      await vote(ctx, notaId, 1, 1);
+      await expect(engine.connect(validators[2]).submitAttestation(notaId, false))
+        .to.emit(feeManager, "FeeCollected")
+        .withArgs(engineAddr, remainder, 0); // FeeType.VERIFICATION
+
+      // A plain transfer would have left pendingFees at zero and the NOTA stranded.
+      expect(await feeManager.pendingFees()).to.equal(remainder);
+      expect(await feeManager.feesCollectedByType(0)).to.equal(remainder);
+
+      // 50 NOTA: 5 burned, 10 to treasury, 35 between the validators named.
+      const treasuryBefore = await nota.balanceOf(treasury.address);
+      await feeManager.distributeFees([validators[0].address, validators[1].address]);
+      expect(await nota.balanceOf(BURN_ADDRESS)).to.equal(parseEther("5"));
+      expect(await nota.balanceOf(treasury.address)).to.equal(treasuryBefore + parseEther("10"));
+      expect(await feeManager.pendingReward(validators[0].address)).to.equal(parseEther("17.5"));
+      expect(await feeManager.pendingReward(validators[1].address)).to.equal(parseEther("17.5"));
+      expect(await feeManager.pendingFees()).to.equal(0n);
+    });
+
+    it("a rejection waits while the fee manager is paused, and resolves once it is not", async function () {
+      const ctx = await loadFixture(deployFixture);
+      const { engine, registry, requester, feeManager, validators, notaId } = ctx;
+      await engine.connect(requester).requestVerification(notaId, Level.BASIC);
+      await vote(ctx, notaId, 1, 1);
+
+      // The deciding vote would resolve the request as rejected and pay the fee
+      // manager. Paused, the fee manager refuses, and the whole vote reverts.
+      await feeManager.pause();
+      await expect(engine.connect(validators[2]).submitAttestation(notaId, false))
+        .to.be.revertedWithCustomError(feeManager, "EnforcedPause");
+      expect((await registry.getNota(notaId)).status).to.equal(Status.PENDING);
+
+      await feeManager.unpause();
+      await expect(engine.connect(validators[2]).submitAttestation(notaId, false))
+        .to.emit(engine, "VerificationResolved")
+        .withArgs(1, notaId, false, 1, 2);
+      expect((await registry.getNota(notaId)).status).to.equal(Status.REGISTERED);
+    });
+
+    it("an approval does not depend on the fee manager", async function () {
+      const ctx = await loadFixture(deployFixture);
+      const { engine, registry, requester, feeManager, notaId } = ctx;
+      await engine.connect(requester).requestVerification(notaId, Level.BASIC);
+      await feeManager.pause();
+      await vote(ctx, notaId, QUORUM_BASIC);
+      expect((await registry.getNota(notaId)).status).to.equal(Status.VERIFIED);
+      expect(await feeManager.pendingFees()).to.equal(0n);
     });
 
     it("a rejected file can be submitted again", async function () {
