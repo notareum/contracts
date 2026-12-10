@@ -167,6 +167,59 @@ describe("FeeManager", function () {
       await expect(feeManager.connect(validator1).distributeFees([validator1.address]))
         .to.be.revertedWithCustomError(feeManager, "AccessManagedUnauthorized");
     });
+
+    it("reverts on an empty list and leaves the fees pending", async function () {
+      const { feeManager, nota, treasury } = await loadFixture(withFees);
+      const treasuryBefore = await nota.balanceOf(treasury.address);
+      await expect(feeManager.distributeFees([]))
+        .to.be.revertedWithCustomError(feeManager, "NoValidators");
+      expect(await feeManager.pendingFees()).to.equal(parseEther("1000"));
+      expect(await nota.balanceOf(treasury.address)).to.equal(treasuryBefore);
+    });
+
+    it("reverts on the zero address, which could never claim", async function () {
+      const { feeManager, validator1 } = await loadFixture(withFees);
+      await expect(feeManager.distributeFees([validator1.address, ethers.ZeroAddress]))
+        .to.be.revertedWithCustomError(feeManager, "ZeroAddress");
+      expect(await feeManager.pendingReward(validator1.address)).to.equal(0n);
+      expect(await feeManager.pendingFees()).to.equal(parseEther("1000"));
+    });
+
+    it("carries what an equal split cannot divide to the next distribution", async function () {
+      const { feeManager, nota, payer, treasury, validator1, validator2, other } = await loadFixture(deployFixture);
+      const feeManagerAddr = await feeManager.getAddress();
+      const three = [validator1.address, validator2.address, other.address];
+
+      // 1000 units: 100 burned, 200 to treasury, 700 for three validators.
+      // 700 / 3 = 233 each, and 1 unit is left over.
+      await feeManager.collectFee(payer.address, 1000n, 0);
+      await expect(feeManager.distributeFees(three))
+        .to.emit(feeManager, "FeesDistributed")
+        .withArgs(100n, 200n, 699n);
+      for (const v of three) expect(await feeManager.pendingReward(v)).to.equal(233n);
+      expect(await feeManager.pendingFees()).to.equal(1n);
+      // Everything the contract holds is owed to someone or still pending.
+      expect(await nota.balanceOf(feeManagerAddr)).to.equal(699n + 1n);
+
+      // The unit left over is part of the next distribution: 1 + 1999 = 2000.
+      await feeManager.collectFee(payer.address, 1999n, 0);
+      expect(await feeManager.pendingFees()).to.equal(2000n);
+      const treasuryBefore = await nota.balanceOf(treasury.address);
+      await feeManager.distributeFees([validator1.address]);
+      expect(await nota.balanceOf(treasury.address)).to.equal(treasuryBefore + 400n);
+      expect(await feeManager.pendingReward(validator1.address)).to.equal(233n + 1400n);
+      expect(await feeManager.pendingFees()).to.equal(0n);
+    });
+
+    it("pays every validator in full once rewards are claimed", async function () {
+      const { feeManager, nota, validator1, validator2 } = await loadFixture(withFees);
+      await feeManager.distributeFees([validator1.address, validator2.address]);
+      await feeManager.connect(validator1).claimReward();
+      await feeManager.connect(validator2).claimReward();
+      expect(await nota.balanceOf(validator1.address)).to.equal(parseEther("350"));
+      expect(await nota.balanceOf(validator2.address)).to.equal(parseEther("350"));
+      expect(await nota.balanceOf(await feeManager.getAddress())).to.equal(0n);
+    });
   });
 
   // -------------------------------------------------------------------------

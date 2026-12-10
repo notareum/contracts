@@ -64,6 +64,7 @@ contract NotareumFeeManager is Pausable, AccessManaged {
     error CombinedRateExceedsBps(uint256 combined);
     error NothingToDistribute();
     error NothingToClaim();
+    error NoValidators();
 
     // -------------------------------------------------------------------------
     // Events
@@ -135,30 +136,38 @@ contract NotareumFeeManager is Pausable, AccessManaged {
      * @notice Distributes accumulated fees: burns a portion, sends to treasury,
      *         and allocates the rest to the validator reward pool.
      * @dev Restricted to ROLE_OPERATOR: the caller chooses who is rewarded, so the
-     *      caller must be trusted to supply the correct validator set.
+     *      caller must be trusted to supply the correct validator set. Reverts on an
+     *      empty list, which would otherwise leave the validator share unallocated.
+     *      What an equal split cannot divide stays in `pendingFees` for the next
+     *      distribution.
      * @param validators Validators to split the reward portion among.
      */
     function distributeFees(address[] calldata validators) external restricted whenNotPaused {
+        uint256 count = validators.length;
+        if (count == 0) revert NoValidators();
+
         uint256 total = pendingFees;
         if (total == 0) revert NothingToDistribute();
 
-        pendingFees = 0;
-
         uint256 burnAmount = (total * burnRate) / BPS_DENOM;
         uint256 treasuryAmount = (total * treasuryRate) / BPS_DENOM;
-        uint256 validatorAmount = total - burnAmount - treasuryAmount;
+        uint256 perValidator = (total - burnAmount - treasuryAmount) / count;
+        uint256 validatorAmount = perValidator * count;
+
+        pendingFees = total - burnAmount - treasuryAmount - validatorAmount;
+
+        if (perValidator > 0) {
+            for (uint256 i = 0; i < count; i++) {
+                if (validators[i] == address(0)) revert ZeroAddress();
+                _validatorRewards[validators[i]] += perValidator;
+            }
+        }
 
         if (burnAmount > 0) {
             nota.safeTransfer(burnAddress, burnAmount);
         }
         if (treasuryAmount > 0) {
             nota.safeTransfer(treasury, treasuryAmount);
-        }
-        if (validatorAmount > 0 && validators.length > 0) {
-            uint256 perValidator = validatorAmount / validators.length;
-            for (uint256 i = 0; i < validators.length; i++) {
-                _validatorRewards[validators[i]] += perValidator;
-            }
         }
 
         emit FeesDistributed(burnAmount, treasuryAmount, validatorAmount);
