@@ -1,0 +1,245 @@
+<p align="center">
+  <a href="https://notareum.com">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/notareum/.github/main/assets/lockup_horizontal_dark.png" />
+      <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/notareum/.github/main/assets/lockup_horizontal_light.png" />
+      <img src="https://raw.githubusercontent.com/notareum/.github/main/assets/lockup_horizontal_light.png" alt="Notareum" width="320" />
+    </picture>
+  </a>
+</p>
+
+<h1 align="center">Notareum Contracts</h1>
+
+<p align="center">
+  The Solidity contracts of the Notareum Protocol: the registry that mints <code>.nota</code> files,<br />
+  the Conformance Gate every mint passes through, social verification, staking, and governance.
+</p>
+
+<p align="center">
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License: MIT" /></a>
+  <img src="https://img.shields.io/badge/solidity-0.8.27-363636?logo=solidity" alt="Solidity 0.8.27" />
+  <img src="https://img.shields.io/badge/built%20with-Hardhat-f7df1e" alt="Built with Hardhat" />
+  <img src="https://img.shields.io/badge/OpenZeppelin-5.x-4e5ee4?logo=openzeppelin" alt="OpenZeppelin 5.x" />
+  <a href="https://github.com/notareum/protocol/tree/main/v1.1"><img src="https://img.shields.io/badge/protocol-v1.1%20draft-blue" alt="Protocol v1.1 (draft)" /></a>
+</p>
+
+<p align="center">
+  <a href="https://notareum.com">Website</a> ·
+  <a href="https://docs.notareum.com">Docs</a> ·
+  <a href="https://github.com/notareum/protocol">Protocol spec</a> ·
+  <a href="https://github.com/notareum/notareum-ts-sdk">TypeScript SDK</a> ·
+  <a href="https://app.notareum.com">dApp</a>
+</p>
+
+---
+
+## Overview
+
+A `.nota` file is a portable, signed container for a blockchain resource: a wallet address, a contract, a transaction, an NFT, or an IPFS CID. Under protocol v1.1 a file exists only once its content has been **minted** through these contracts, so every `.nota` file has an on-chain record from the moment it is created.
+
+This repository is the reference implementation of that on-chain side. It follows [protocol v1.1](https://github.com/notareum/protocol/tree/main/v1.1), which is still a draft.
+
+> **Status: pre-release.** The v1.1 specification is a draft, no audit report is published here, and the Hardhat config defines no public network. Treat everything in this repository as subject to change.
+
+## Contracts
+
+| Contract | Role |
+| --- | --- |
+| [`NotareumNotaRegistry`](contracts/NotareumNotaRegistry.sol) | Mints files and keeps one record per file, keyed by `notaId`. Tracks succession (`supersedes`), the canonical file of each resource, aliases, expiry, and the denylist. |
+| [`NotareumConformanceGate`](contracts/NotareumConformanceGate.sol) | Stateless validator called by every mint. Accepts content only if it is well formed, inert, signed by its issuer, and admissible under the registry's state. Also callable as a free `check()` preflight. |
+| [`NotareumVerificationEngine`](contracts/NotareumVerificationEngine.sol) | Social verification. Takes a request for a minted file, collects attestations from staked validators, and resolves it by quorum. An approved file becomes `VERIFIED` and canonical for its resource. |
+| [`NotareumValidatorStaking`](contracts/NotareumValidatorStaking.sol) | Validators stake NOTA. Four tiers are assigned by stake, each with a daily verification limit, a slash rate, and a reward multiplier. Unstaking has a 14-day unbonding period. |
+| [`NotareumSlashingManager`](contracts/NotareumSlashingManager.sol) | Bonded disputes against validators. A guilty verdict slashes the validator and rewards the reporter; an innocent one burns the bond. |
+| [`NotareumFeeManager`](contracts/NotareumFeeManager.sol) | Splits collected fees between a burn, the treasury, and validator rewards. |
+| [`NotareumNOTAToken`](contracts/NotareumNOTAToken.sol) | NOTA, the ERC-20 utility and governance token, with permit, votes, burn, and pause. |
+| [`NotareumVeNOTA`](contracts/NotareumVeNOTA.sol) | Vote escrow. Locking NOTA for 91 days to 4 years mints an ERC-721 position whose voting power decays linearly to expiry. |
+| [`NotareumAccessManager`](contracts/NotareumAccessManager.sol) | OpenZeppelin `AccessManager` with the protocol's named roles and the function-level permissions of every contract above. |
+| [`NotareumNotaTypes`](contracts/NotareumNotaTypes.sol) | Shared structs, enums, interfaces, and the `NotaHash` library that derives `notaId` and `resourceId`. |
+
+`contracts/mocks/` holds a mock gate and an ERC-1271 wallet used only by the tests.
+
+## How a file is minted
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant I as Issuer
+    participant R as NotaRegistry
+    participant G as ConformanceGate
+    participant V as VerificationEngine
+    participant S as Staked validators
+
+    I->>G: check(), a free preflight
+    I->>I: sign the content (EIP-712)
+    I->>R: mint(nota, metadata, signature)
+    R->>G: check(nota, metadata, signature)
+    G-->>R: notaId, resourceId, controlProof
+    R-->>I: NotaMinted event, status REGISTERED
+    opt Social verification
+        I->>V: requestVerification(notaId, level)
+        S->>V: submitAttestation(notaId, approved)
+        V->>R: setVerified(notaId, level) once quorum approves
+    end
+```
+
+Two identifiers come out of a mint:
+
+- **`notaId`** identifies one minted file. It is the EIP-712 digest of the content under the registry's domain (`name: "Notareum"`, `version: "1.1"`, the chain ID, and the registry address).
+- **`resourceId`** identifies the resource a file describes: `keccak256(abi.encodePacked(uint8 resourceType, uint256 chainId, bytes identifier))`. Several files can describe one resource; at most one of them is canonical.
+
+The `NotaMinted` event carries everything the file contains, so any `.nota` file can be rebuilt byte for byte from the chain.
+
+A file's status moves through `REGISTERED`, `PENDING`, `VERIFIED`, `DISPUTED`, `REVOKED`, and `SUPERSEDED`. Registered is not verified: every minted file is registered, and only a file that validators approved is `VERIFIED`.
+
+## Parameters in the code
+
+These are constants or constructor defaults in this repository. The [protocol spec](https://github.com/notareum/protocol) is the authority on what they should be.
+
+**Social verification** (`NotareumVerificationEngine`)
+
+| Level | Quorum | Approval threshold | Fee |
+| --- | --- | --- | --- |
+| `BASIC` | 3 validators | 67% | 100 NOTA |
+| `ENHANCED` | 7 validators | 75% | 500 NOTA |
+| `INSTITUTIONAL` | 15 validators | 75% | 2,000 NOTA |
+
+A rejected request refunds 50% of its fee.
+
+**Validator tiers** (`NotareumValidatorStaking`)
+
+| Tier | Minimum stake | Daily limit | Slash rate | Reward multiplier |
+| --- | --- | --- | --- | --- |
+| `BASIC` | 10,000 NOTA | 100 | 25% | 1.0x |
+| `PROFESSIONAL` | 50,000 NOTA | 500 | 35% | 1.5x |
+| `ENTERPRISE` | 250,000 NOTA | 2,500 | 50% | 2.5x |
+| `INSTITUTIONAL` | 1,000,000 NOTA | Unlimited | 75% | 4.0x |
+
+**Everything else**
+
+| Parameter | Value |
+| --- | --- |
+| NOTA initial supply | 1,000,000,000 |
+| Unbonding period | 14 days |
+| veNOTA lock | 91 days to 1,461 days, up to 10x voting power |
+| Gate ruleset | 1 |
+| Mint window / clock skew | 24 hours / 15 minutes |
+| `mintFee` | 0 at deployment, hard cap 10 NOTA |
+| Alias fee | 100 NOTA (set by `deploy-all.ts`) |
+| Dispute bond | 1,000 / 5,000 / 25,000 NOTA by level |
+| Reporter reward | 10% of the slashed amount |
+| Burn and treasury rates | 10% and 20% by default, capped at 50% each |
+
+## Access control
+
+Every privileged function is `restricted` and answers to `NotareumAccessManager`. `configureAllPermissions()` wires each function to one of these roles:
+
+| Role | ID | Can |
+| --- | --- | --- |
+| `ROLE_ADMIN` | 0 | Grant and revoke roles, reconfigure permissions. |
+| `ROLE_PROTOCOL_ADMIN` | 1 | Replace the Conformance Gate, set fees and limits, manage resource types, edit the denylist, set treasury and burn rates. |
+| `ROLE_FEE_MANAGER` | 2 | Reserved for fee operations. |
+| `ROLE_SLASHING_ARBITRATOR` | 3 | Resolve and dismiss disputes, slash, add entries to the denylist. |
+| `ROLE_TREASURY` | 4 | Reserved for treasury operations. |
+| `ROLE_PAUSER` | 5 | Pause and unpause any contract. |
+| `ROLE_OPERATOR` | 6 | Contract-to-contract calls: change a file's status, record verifications, accrue rewards, mint and burn NOTA. |
+
+## Getting started
+
+Requires Node.js 18 or newer.
+
+```bash
+git clone https://github.com/notareum/contracts.git
+cd contracts
+npm install
+```
+
+```bash
+npm run compile   # hardhat compile: artifacts/ and typechain-types/
+npm test          # hardhat test
+```
+
+To run one suite:
+
+```bash
+npx hardhat test test/NotaRegistry.test.ts
+```
+
+The in-process Hardhat network starts at a fixed date (`initialDate` in [`hardhat.config.ts`](hardhat.config.ts)) so that tests which mint the specification's example content do not depend on the wall clock.
+
+## Deploying locally
+
+Start a node, then deploy all nine contracts in dependency order:
+
+```bash
+npx hardhat node
+```
+
+```bash
+npx hardhat run scripts/deploy-all.ts --network localhost
+```
+
+The script prints every address when it finishes. Two things to know about what it leaves undone:
+
+- **It grants no roles.** The deployer stays admin and nothing else holds a role. Until the VerificationEngine holds `ROLE_OPERATOR` it cannot change a file's status, so `requestVerification` reverts. Likewise the SlashingManager needs `ROLE_SLASHING_ARBITRATOR` before a guilty verdict can slash a stake. On a local node, grant them from the Hardhat console:
+
+  ```js
+  // npx hardhat console --network localhost
+  const am = await ethers.getContractAt("NotareumAccessManager", "<access manager address>");
+  await am.grantRole(6, "<verification engine address>", 0); // ROLE_OPERATOR
+  await am.grantRole(3, "<slashing manager address>", 0);    // ROLE_SLASHING_ARBITRATOR
+  ```
+
+- **The deployer is the fee collector and the treasury.** Change both before using the deployment for anything real.
+
+### Other networks
+
+`hardhat.config.ts` defines only `hardhat` and `localhost`. To deploy anywhere else, add a network entry of your own. [`.env.example`](.env.example) lists the variables such an entry would normally read (`PRIVATE_KEY`, `ALCHEMY_API_KEY`, `ETHERSCAN_API_KEY`); copy it to `.env`, which is gitignored.
+
+No deployment addresses are published yet.
+
+## Repository layout
+
+```
+contracts/
+├── contracts/          Solidity sources
+│   └── mocks/          Test-only mocks
+├── test/               One suite per contract, plus helpers that build and sign content
+├── scripts/
+│   └── deploy-all.ts   Ordered deployment of the whole protocol
+├── ignition/modules/   Hardhat Ignition module per contract
+├── hardhat.config.ts   Solidity 0.8.27, optimizer 200 runs, EVM "cancun"
+└── .env.example
+```
+
+`artifacts/`, `cache/`, and `typechain-types/` are build output and are not committed.
+
+## Using the contracts from an application
+
+Application code should not need this repository. The [TypeScript SDK](https://github.com/notareum/notareum-ts-sdk) ships the ABIs of all nine contracts as typed constants and wraps the mint flow, registry reads, verification, staking, and governance.
+
+## Where the code trails the specification
+
+The v1.1 draft states a few rules that were written after this implementation and are not enforced here yet:
+
+- **Request expiry.** A social verification request has no deadline, and there is no `expireRequest`.
+- **Signature size.** The gate does not cap a signature at 4,096 bytes.
+- **Gate replacement role.** `setConformanceGate` answers to `ROLE_PROTOCOL_ADMIN`; the dedicated `ROLE_GATE_ADMIN` with its 7-day delay does not exist.
+- **Content reports.** `NotareumSlashingManager` handles disputes against validators only. `reportNota` and its resolution functions are not implemented.
+
+The protocol [changelog](https://github.com/notareum/protocol/blob/main/CHANGELOG.md) tracks these.
+
+## Security
+
+Please do not open a public issue for a vulnerability. Email **security@notareum.com** with the details and a way to reproduce it.
+
+## Contributing
+
+Issues and pull requests are welcome.
+
+1. Open an issue first for anything that changes behaviour. A change to protocol rules belongs in the [protocol repository](https://github.com/notareum/protocol) before it belongs here.
+2. Add or update tests for every change, and make sure `npm test` passes.
+3. Use [Conventional Commits](https://www.conventionalcommits.org/), one logical change per commit.
+
+## License
+
+[MIT](./LICENSE) © Notareum Labs
