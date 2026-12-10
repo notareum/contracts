@@ -82,13 +82,22 @@ describe("FeeManager", function () {
         .to.be.revertedWithCustomError(feeManager, "ZeroAmount");
     });
 
-    it("anyone can call collectFee (pulls from approved payer)", async function () {
+    it("a caller without ROLE_OPERATOR cannot spend a payer's allowance", async function () {
       const { feeManager, nota, payer, other } = await loadFixture(deployFixture);
-      // collectFee is not restricted; it uses safeTransferFrom so payer must have approved
-      const amount = parseEther("10");
+      // The payer has approved the fee manager without limit. That allowance is for
+      // the protocol to draw on, not for whoever calls collectFee.
       const balBefore = await nota.balanceOf(payer.address);
-      await feeManager.connect(other).collectFee(payer.address, amount, 0);
-      expect(await nota.balanceOf(payer.address)).to.equal(balBefore - amount);
+      await expect(feeManager.connect(other).collectFee(payer.address, parseEther("10"), 0))
+        .to.be.revertedWithCustomError(feeManager, "AccessManagedUnauthorized")
+        .withArgs(other.address);
+      expect(await nota.balanceOf(payer.address)).to.equal(balBefore);
+      expect(await feeManager.pendingFees()).to.equal(0n);
+    });
+
+    it("a payer cannot collect from themselves either", async function () {
+      const { feeManager, payer } = await loadFixture(deployFixture);
+      await expect(feeManager.connect(payer).collectFee(payer.address, parseEther("10"), 0))
+        .to.be.revertedWithCustomError(feeManager, "AccessManagedUnauthorized");
     });
   });
 
@@ -137,6 +146,26 @@ describe("FeeManager", function () {
       const { feeManager, validator1 } = await loadFixture(deployFixture);
       await expect(feeManager.distributeFees([validator1.address]))
         .to.be.revertedWithCustomError(feeManager, "NothingToDistribute");
+    });
+
+    it("a caller without ROLE_OPERATOR cannot name the recipients", async function () {
+      const { feeManager, nota, other } = await loadFixture(withFees);
+      // Whoever calls distributeFees chooses who is paid. Open to anyone, it would
+      // let any account award itself the whole validator share.
+      await expect(feeManager.connect(other).distributeFees([other.address]))
+        .to.be.revertedWithCustomError(feeManager, "AccessManagedUnauthorized")
+        .withArgs(other.address);
+      expect(await feeManager.pendingReward(other.address)).to.equal(0n);
+      expect(await feeManager.pendingFees()).to.equal(parseEther("1000"));
+      await expect(feeManager.connect(other).claimReward())
+        .to.be.revertedWithCustomError(feeManager, "NothingToClaim");
+      expect(await nota.balanceOf(other.address)).to.equal(0n);
+    });
+
+    it("a validator cannot distribute to themselves", async function () {
+      const { feeManager, validator1 } = await loadFixture(withFees);
+      await expect(feeManager.connect(validator1).distributeFees([validator1.address]))
+        .to.be.revertedWithCustomError(feeManager, "AccessManagedUnauthorized");
     });
   });
 

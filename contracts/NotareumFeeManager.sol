@@ -108,13 +108,17 @@ contract NotareumFeeManager is Pausable, AccessManaged {
     // -------------------------------------------------------------------------
     /**
      * @notice Collects a protocol fee from a payer. Tokens must already be approved.
-     * @dev Called by VerificationEngine, NotaRegistry, and SlashingManager.
+     * @dev Restricted to ROLE_OPERATOR: it spends the payer's allowance to this
+     *      contract, so it must not be open to arbitrary callers. Called by the
+     *      protocol contracts that route fees here. NOTA sent with a plain transfer
+     *      is not counted in `pendingFees` and cannot be distributed.
      * @param payer The address paying the fee.
      * @param amount The fee amount in NOTA.
      * @param feeType The type of fee being collected.
      */
     function collectFee(address payer, uint256 amount, FeeType feeType)
         external
+        restricted
         whenNotPaused
     {
         if (amount == 0) revert ZeroAmount();
@@ -130,11 +134,11 @@ contract NotareumFeeManager is Pausable, AccessManaged {
     /**
      * @notice Distributes accumulated fees: burns a portion, sends to treasury,
      *         and allocates the rest to the validator reward pool.
-     * @dev Caller should pass the list of validators to reward.
-     *      In a production system this would be tracked internally.
+     * @dev Restricted to ROLE_OPERATOR: the caller chooses who is rewarded, so the
+     *      caller must be trusted to supply the correct validator set.
      * @param validators Validators to split the reward portion among.
      */
-    function distributeFees(address[] calldata validators) external whenNotPaused {
+    function distributeFees(address[] calldata validators) external restricted whenNotPaused {
         uint256 total = pendingFees;
         if (total == 0) revert NothingToDistribute();
 
