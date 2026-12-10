@@ -1,8 +1,25 @@
-import type { NotareumVerificationEngine, NotareumNotaRegistry, NotareumValidatorStaking, NotareumFeeManager, NotareumNOTAToken, NotareumAccessManager } from "../typechain-types";
+import type {
+  NotareumVerificationEngine,
+  NotareumNotaRegistry,
+  NotareumValidatorStaking,
+  NotareumNOTAToken,
+  NotareumAccessManager,
+  NotareumConformanceGate,
+} from "../typechain-types";
 import { ethers } from "hardhat";
 import { expect } from "chai";
-import { loadFixture } from "@nomicfoundation/hardhat-toolbox/network-helpers";
-import { parseEther } from "ethers";
+import { loadFixture, time } from "@nomicfoundation/hardhat-toolbox/network-helpers";
+import { Wallet, ZeroHash, keccak256, parseEther, toUtf8Bytes } from "ethers";
+import {
+  Level,
+  ROLE,
+  ResourceType,
+  Status,
+  addressContent,
+  mintNota,
+  resourceIdOf,
+  type NotaContent,
+} from "./helpers/nota";
 
 describe("VerificationEngine", function () {
   const BASIC_MIN = parseEther("10000");
@@ -10,11 +27,10 @@ describe("VerificationEngine", function () {
   const FEE_ENHANCED = parseEther("500");
   const FEE_INSTITUTIONAL = parseEther("2000");
   const QUORUM_BASIC = 3;
-  const QUORUM_ENHANCED = 7;
-  const QUORUM_INSTITUTIONAL = 15;
 
-  // ResourceType.ADDRESS = 0
-  const ResourceType = { ADDRESS: 0 };
+  // A contract address that two issuers make competing claims about.
+  const CONTESTED = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed";
+  const CONTESTED_ID = resourceIdOf(ResourceType.CONTRACT, 1, CONTESTED);
 
   async function deployFixture() {
     const signers = await ethers.getSigners();
@@ -36,6 +52,10 @@ describe("VerificationEngine", function () {
     const registry = await NotaRegistry.deploy(notaAddr, parseEther("100"), deployer.address, amAddr) as unknown as NotareumNotaRegistry;
     const registryAddr = await registry.getAddress();
 
+    const ConformanceGate = await ethers.getContractFactory("NotareumConformanceGate");
+    const gate = await ConformanceGate.deploy(registryAddr) as unknown as NotareumConformanceGate;
+    await registry.setConformanceGate(await gate.getAddress());
+
     const VerificationEngine = await ethers.getContractFactory("NotareumVerificationEngine");
     const engine = await VerificationEngine.deploy(
       notaAddr,
@@ -46,31 +66,17 @@ describe("VerificationEngine", function () {
     ) as unknown as NotareumVerificationEngine;
     const engineAddr = await engine.getAddress();
 
-    // Grant deployer all roles needed for tests
-    await accessManager.grantRole(6, deployer.address, 0);  // OPERATOR
-    await accessManager.grantRole(5, deployer.address, 0);  // PAUSER
+    // Function roles as the access manager itself assigns them
+    await accessManager.configureValidatorStakingPermissions(stakingAddr);
+    await accessManager.configureNotaRegistryPermissions(registryAddr);
+    await accessManager.configureVerificationEnginePermissions(engineAddr);
 
-    // Wire ValidatorStaking functions
-    await accessManager.setTargetFunctionRole(stakingAddr, [staking.interface.getFunction("recordVerification")!.selector], 6);
-    await accessManager.setTargetFunctionRole(stakingAddr, [staking.interface.getFunction("accrueRewards")!.selector], 6);
-    await accessManager.setTargetFunctionRole(stakingAddr, [staking.interface.getFunction("pause")!.selector], 5);
-    await accessManager.setTargetFunctionRole(stakingAddr, [staking.interface.getFunction("unpause")!.selector], 5);
-
-    // Wire NotaRegistry: setVerificationStatus must be callable by VerificationEngine
-    // Grant engine OPERATOR role capability
-    await accessManager.grantRole(6, engineAddr, 0);
-    await accessManager.setTargetFunctionRole(registryAddr, [registry.interface.getFunction("setVerificationStatus")!.selector], 6);
-    await accessManager.setTargetFunctionRole(registryAddr, [registry.interface.getFunction("pause")!.selector], 5);
-    await accessManager.setTargetFunctionRole(registryAddr, [registry.interface.getFunction("unpause")!.selector], 5);
-
-    // Wire engine pause
-    await accessManager.setTargetFunctionRole(engineAddr, [engine.interface.getFunction("pause")!.selector], 5);
-    await accessManager.setTargetFunctionRole(engineAddr, [engine.interface.getFunction("unpause")!.selector], 5);
-    await accessManager.setTargetFunctionRole(engineAddr, [engine.interface.getFunction("setFeeManager")!.selector], 1);
-    await accessManager.grantRole(1, deployer.address, 0);
-
-    // Wire staking: engine needs to call recordVerification
-    await accessManager.grantRole(6, engineAddr, 0);
+    // The engine is an operator: it moves files through the registry lifecycle and
+    // records validators' daily verification counts.
+    await accessManager.grantRole(ROLE.OPERATOR, engineAddr, 0);
+    await accessManager.grantRole(ROLE.OPERATOR, deployer.address, 0);
+    await accessManager.grantRole(ROLE.PAUSER, deployer.address, 0);
+    await accessManager.grantRole(ROLE.PROTOCOL_ADMIN, deployer.address, 0);
 
     // Fund all validators and requester
     const amount = parseEther("2000000");
@@ -83,12 +89,21 @@ describe("VerificationEngine", function () {
     await nota.transfer(requester.address, parseEther("10000"));
     await nota.connect(requester).approve(engineAddr, ethers.MaxUint256);
 
-    // Register a resource for testing
-    const identifier = ethers.toUtf8Bytes("test-resource");
-    const proof = ethers.hexlify(ethers.randomBytes(32));
-    await nota.connect(requester).approve(registryAddr, ethers.MaxUint256);
-    await registry.connect(requester).register(ResourceType.ADDRESS, 1n, identifier, proof, "");
-    const resourceId = await registry.computeResourceId(ResourceType.ADDRESS, 1n, identifier);
+    // Issuers only sign. The requester relays their mints and pays for their requests.
+    const issuerA = new Wallet(keccak256(toUtf8Bytes("notareum test issuer a")));
+    const issuerB = new Wallet(keccak256(toUtf8Bytes("notareum test issuer b")));
+
+    /** Mints `issuer`'s claim about the contested contract. */
+    const mintClaim = async (issuer: Wallet, change: (c: NotaContent) => void = () => {}) => {
+      const c = await addressContent(issuer.address);
+      c.type = "contract";
+      c.resource.identifier = CONTESTED;
+      change(c);
+      return (await mintNota(registry, issuer, c, { sender: requester })).notaId;
+    };
+
+    // A file to verify
+    const notaId = await mintClaim(issuerA);
 
     return {
       engine,
@@ -98,9 +113,22 @@ describe("VerificationEngine", function () {
       accessManager,
       deployer,
       requester,
+      feeManagerAddr,
       validators: validators.slice(0, 20),
-      resourceId,
+      issuerA,
+      issuerB,
+      mintClaim,
+      notaId,
     };
+  }
+
+  type Ctx = Awaited<ReturnType<typeof deployFixture>>;
+
+  /** `approvals` validators approve, then `rejections` more reject. */
+  async function vote(ctx: Ctx, notaId: string, approvals: number, rejections = 0, firstValidator = 0) {
+    for (let i = 0; i < approvals + rejections; i++) {
+      await ctx.engine.connect(ctx.validators[firstValidator + i]).submitAttestation(notaId, i < approvals);
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -108,44 +136,131 @@ describe("VerificationEngine", function () {
   // -------------------------------------------------------------------------
   describe("requestVerification", function () {
     it("pays fee and sets status to PENDING", async function () {
-      const { engine, registry, nota, requester, resourceId } = await loadFixture(deployFixture);
+      const { engine, registry, nota, requester, notaId } = await loadFixture(deployFixture);
       const balBefore = await nota.balanceOf(requester.address);
 
-      await expect(engine.connect(requester).requestVerification(resourceId, 0)) // BASIC
-        .to.emit(engine, "VerificationRequested");
+      await expect(engine.connect(requester).requestVerification(notaId, Level.BASIC))
+        .to.emit(engine, "VerificationRequested")
+        .withArgs(1, notaId, Level.BASIC, requester.address, FEE_BASIC);
 
       expect(await nota.balanceOf(requester.address)).to.equal(balBefore - FEE_BASIC);
+      expect((await registry.getNota(notaId)).status).to.equal(Status.PENDING);
 
-      const resource = await registry.getResource(resourceId);
-      expect(resource.verificationStatus).to.equal(1); // PENDING
+      const request = await engine.getRequest(1);
+      expect(request.notaId).to.equal(notaId);
+      expect(request.level).to.equal(Level.BASIC);
+      expect(request.requester).to.equal(requester.address);
+      expect(request.feeDeposited).to.equal(FEE_BASIC);
+      expect(request.resolved).to.equal(false);
     });
 
-    it("reverts on unknown resource", async function () {
+    it("can be submitted and paid for by an account that is not the issuer", async function () {
+      const { engine, registry, requester, issuerA, notaId } = await loadFixture(deployFixture);
+      expect((await registry.getNota(notaId)).issuer).to.equal(issuerA.address);
+      expect(requester.address).to.not.equal(issuerA.address);
+      await expect(engine.connect(requester).requestVerification(notaId, Level.BASIC)).to.not.be.reverted;
+    });
+
+    it("reverts on a notaId that was never minted", async function () {
       const { engine, requester } = await loadFixture(deployFixture);
-      await expect(
-        engine.connect(requester).requestVerification(ethers.hexlify(ethers.randomBytes(32)), 0)
-      ).to.be.revertedWithCustomError(engine, "ResourceNotFound");
+      const unknown = ethers.hexlify(ethers.randomBytes(32));
+      await expect(engine.connect(requester).requestVerification(unknown, Level.BASIC))
+        .to.be.revertedWithCustomError(engine, "NotVerifiable")
+        .withArgs(unknown);
     });
 
     it("reverts if already pending", async function () {
-      const { engine, requester, resourceId } = await loadFixture(deployFixture);
-      await engine.connect(requester).requestVerification(resourceId, 0);
-      await expect(engine.connect(requester).requestVerification(resourceId, 0))
-        .to.be.revertedWithCustomError(engine, "AlreadyPendingVerification");
+      const { engine, requester, notaId } = await loadFixture(deployFixture);
+      await engine.connect(requester).requestVerification(notaId, Level.BASIC);
+      await expect(engine.connect(requester).requestVerification(notaId, Level.BASIC))
+        .to.be.revertedWithCustomError(engine, "AlreadyPendingVerification")
+        .withArgs(notaId);
     });
 
     it("charges correct fee per level", async function () {
-      const { engine, registry, nota, requester, deployer } = await loadFixture(deployFixture);
+      const ctx = await loadFixture(deployFixture);
+      const { engine, nota, requester } = ctx;
 
-      // Register a fresh resource for ENHANCED
-      const id2 = ethers.toUtf8Bytes("enhanced-resource");
-      await nota.connect(requester).approve(await registry.getAddress(), ethers.MaxUint256);
-      await registry.connect(requester).register(ResourceType.ADDRESS, 2n, id2, ethers.hexlify(ethers.randomBytes(32)), "");
-      const resourceId2 = await registry.computeResourceId(ResourceType.ADDRESS, 2n, id2);
-
-      const balBefore = await nota.balanceOf(requester.address);
-      await engine.connect(requester).requestVerification(resourceId2, 1); // ENHANCED
+      const enhanced = await ctx.mintClaim(ctx.issuerB);
+      let balBefore = await nota.balanceOf(requester.address);
+      await engine.connect(requester).requestVerification(enhanced, Level.ENHANCED);
       expect(await nota.balanceOf(requester.address)).to.equal(balBefore - FEE_ENHANCED);
+
+      balBefore = await nota.balanceOf(requester.address);
+      await engine.connect(requester).requestVerification(ctx.notaId, Level.INSTITUTIONAL);
+      expect(await nota.balanceOf(requester.address)).to.equal(balBefore - FEE_INSTITUTIONAL);
+    });
+
+    it("takes no fee when the request is refused", async function () {
+      const { engine, nota, requester } = await loadFixture(deployFixture);
+      const balBefore = await nota.balanceOf(requester.address);
+      await expect(engine.connect(requester).requestVerification(ZeroHash, Level.BASIC)).to.be.revertedWithCustomError(
+        engine,
+        "NotVerifiable",
+      );
+      expect(await nota.balanceOf(requester.address)).to.equal(balBefore);
+    });
+
+    describe("prerequisites", function () {
+      const refused = (ctx: Ctx, notaId: string) =>
+        expect(ctx.engine.connect(ctx.requester).requestVerification(notaId, Level.BASIC))
+          .to.be.revertedWithCustomError(ctx.engine, "NotVerifiable")
+          .withArgs(notaId);
+
+      it("refuses a file that has expired", async function () {
+        const ctx = await loadFixture(deployFixture);
+        const expiresAt = (await time.latest()) + 3600;
+        const expiring = await ctx.mintClaim(ctx.issuerB, (c) => void (c.expiresAt = expiresAt));
+        await time.increaseTo(expiresAt + 1);
+        await refused(ctx, expiring);
+      });
+
+      it("refuses a file that has been superseded", async function () {
+        const ctx = await loadFixture(deployFixture);
+        const successor = await ctx.mintClaim(ctx.issuerA, (c) => {
+          c.supersedes = ctx.notaId;
+          c.resource.name = "Second";
+        });
+        await refused(ctx, ctx.notaId);
+        await expect(ctx.engine.connect(ctx.requester).requestVerification(successor, Level.BASIC)).to.not.be.reverted;
+      });
+
+      it("refuses a file that is disputed or revoked", async function () {
+        const ctx = await loadFixture(deployFixture);
+        await ctx.registry.setStatus(ctx.notaId, Status.DISPUTED);
+        await refused(ctx, ctx.notaId);
+        await ctx.registry.setStatus(ctx.notaId, Status.REVOKED);
+        await refused(ctx, ctx.notaId);
+      });
+
+      it("refuses a file that is already verified", async function () {
+        const ctx = await loadFixture(deployFixture);
+        await ctx.engine.connect(ctx.requester).requestVerification(ctx.notaId, Level.BASIC);
+        await vote(ctx, ctx.notaId, QUORUM_BASIC);
+        await refused(ctx, ctx.notaId);
+      });
+
+      it("refuses a file whose resource has a canonical file from another issuer", async function () {
+        const ctx = await loadFixture(deployFixture);
+        await ctx.engine.connect(ctx.requester).requestVerification(ctx.notaId, Level.BASIC);
+        await vote(ctx, ctx.notaId, QUORUM_BASIC);
+        expect(await ctx.registry.canonicalOf(CONTESTED_ID)).to.equal(ctx.notaId);
+
+        const competing = await ctx.mintClaim(ctx.issuerB);
+        await refused(ctx, competing);
+      });
+
+      it("accepts the canonical issuer's own successor", async function () {
+        const ctx = await loadFixture(deployFixture);
+        await ctx.engine.connect(ctx.requester).requestVerification(ctx.notaId, Level.BASIC);
+        await vote(ctx, ctx.notaId, QUORUM_BASIC);
+
+        const successor = await ctx.mintClaim(ctx.issuerA, (c) => {
+          c.supersedes = ctx.notaId;
+          c.resource.name = "Corrected";
+        });
+        await expect(ctx.engine.connect(ctx.requester).requestVerification(successor, Level.ENHANCED)).to.not.be.reverted;
+      });
     });
   });
 
@@ -155,30 +270,48 @@ describe("VerificationEngine", function () {
   describe("submitAttestation", function () {
     async function withPendingRequest() {
       const base = await deployFixture();
-      const { engine, requester, resourceId } = base;
-      await engine.connect(requester).requestVerification(resourceId, 0); // BASIC
+      const { engine, requester, notaId } = base;
+      await engine.connect(requester).requestVerification(notaId, Level.BASIC);
       return base;
     }
 
     it("only staked validators can attest", async function () {
-      const { engine, deployer, resourceId } = await loadFixture(withPendingRequest);
+      const { engine, deployer, notaId } = await loadFixture(withPendingRequest);
       // deployer is not a validator
-      await expect(engine.connect(deployer).submitAttestation(resourceId, true))
+      await expect(engine.connect(deployer).submitAttestation(notaId, true))
         .to.be.revertedWithCustomError(engine, "NotAValidator");
     });
 
     it("prevents double voting", async function () {
-      const { engine, validators, resourceId } = await loadFixture(withPendingRequest);
-      await engine.connect(validators[0]).submitAttestation(resourceId, true);
-      await expect(engine.connect(validators[0]).submitAttestation(resourceId, true))
+      const { engine, validators, notaId } = await loadFixture(withPendingRequest);
+      await engine.connect(validators[0]).submitAttestation(notaId, true);
+      await expect(engine.connect(validators[0]).submitAttestation(notaId, true))
         .to.be.revertedWithCustomError(engine, "AlreadyVoted");
     });
 
     it("emits AttestationSubmitted", async function () {
-      const { engine, validators, resourceId } = await loadFixture(withPendingRequest);
-      await expect(engine.connect(validators[0]).submitAttestation(resourceId, true))
+      const { engine, validators, notaId } = await loadFixture(withPendingRequest);
+      await expect(engine.connect(validators[0]).submitAttestation(notaId, true))
         .to.emit(engine, "AttestationSubmitted")
         .withArgs((v: bigint) => v > 0n, validators[0].address, true);
+    });
+
+    it("reverts when the file has no open request", async function () {
+      const { engine, validators } = await loadFixture(withPendingRequest);
+      await expect(engine.connect(validators[0]).submitAttestation(ZeroHash, true)).to.be.revertedWithCustomError(
+        engine,
+        "RequestNotFound",
+      );
+    });
+
+    it("reports the running tally", async function () {
+      const ctx = await loadFixture(withPendingRequest);
+      await vote(ctx, ctx.notaId, 1, 1);
+      const tally = await ctx.engine.getAttestations(ctx.notaId);
+      expect(tally.requestId).to.equal(1);
+      expect(tally.approvals).to.equal(1);
+      expect(tally.rejections).to.equal(1);
+      expect(tally.resolved).to.equal(false);
     });
   });
 
@@ -187,125 +320,219 @@ describe("VerificationEngine", function () {
   // -------------------------------------------------------------------------
   describe("Quorum -- BASIC (3 approvals, 67%)", function () {
     it("resolves VERIFIED when quorum reached with all approvals", async function () {
-      const { engine, registry, nota, requester, validators, resourceId } = await loadFixture(deployFixture);
+      const ctx = await loadFixture(deployFixture);
+      const { engine, registry, requester, notaId } = ctx;
 
-      await engine.connect(requester).requestVerification(resourceId, 0); // BASIC
+      await engine.connect(requester).requestVerification(notaId, Level.BASIC);
+      await vote(ctx, notaId, QUORUM_BASIC - 1);
+      await expect(engine.connect(ctx.validators[QUORUM_BASIC - 1]).submitAttestation(notaId, true))
+        .to.emit(engine, "VerificationResolved")
+        .withArgs(1, notaId, true, 3, 0);
 
-      for (let i = 0; i < QUORUM_BASIC; i++) {
-        await engine.connect(validators[i]).submitAttestation(resourceId, true);
+      const record = await registry.getNota(notaId);
+      expect(record.status).to.equal(Status.VERIFIED);
+      expect(record.level).to.equal(Level.BASIC);
+      expect((await engine.getRequest(1)).resolved).to.equal(true);
+    });
+
+    it("makes the verified file canonical for its resource", async function () {
+      const ctx = await loadFixture(deployFixture);
+      const { engine, registry, requester, notaId } = ctx;
+      expect(await registry.canonicalOf(CONTESTED_ID)).to.equal(ZeroHash);
+
+      await engine.connect(requester).requestVerification(notaId, Level.BASIC);
+      await vote(ctx, notaId, QUORUM_BASIC - 1);
+      await expect(engine.connect(ctx.validators[QUORUM_BASIC - 1]).submitAttestation(notaId, true))
+        .to.emit(registry, "CanonicalChanged")
+        .withArgs(CONTESTED_ID, notaId);
+
+      expect(await registry.canonicalOf(CONTESTED_ID)).to.equal(notaId);
+      expect((await registry.getResource(CONTESTED_ID)).canonical).to.equal(notaId);
+    });
+
+    it("splits the fee among the approving validators", async function () {
+      const ctx = await loadFixture(deployFixture);
+      const { engine, nota, requester, validators, notaId } = ctx;
+      const before = await Promise.all(validators.slice(0, 3).map((v) => nota.balanceOf(v.address)));
+
+      await engine.connect(requester).requestVerification(notaId, Level.BASIC);
+      await vote(ctx, notaId, QUORUM_BASIC);
+
+      for (let i = 0; i < 3; i++) {
+        expect(await nota.balanceOf(validators[i].address)).to.equal(before[i] + FEE_BASIC / 3n);
       }
-
-      const resource = await registry.getResource(resourceId);
-      expect(resource.verificationStatus).to.equal(2); // VERIFIED
     });
 
-    it("resolves UNVERIFIED when majority rejects (2 reject, 1 approve)", async function () {
-      const { engine, registry, requester, validators, resourceId } = await loadFixture(deployFixture);
+    it("returns the file to REGISTERED when the quorum rejects (2 reject, 1 approve)", async function () {
+      const ctx = await loadFixture(deployFixture);
+      const { engine, registry, requester, notaId } = ctx;
 
-      await engine.connect(requester).requestVerification(resourceId, 0); // BASIC
+      await engine.connect(requester).requestVerification(notaId, Level.BASIC);
       // 1 approve, 2 reject = 33% approval < 67%
-      await engine.connect(validators[0]).submitAttestation(resourceId, true);
-      await engine.connect(validators[1]).submitAttestation(resourceId, false);
-      await engine.connect(validators[2]).submitAttestation(resourceId, false);
+      await vote(ctx, notaId, 1, 1);
+      await expect(engine.connect(ctx.validators[2]).submitAttestation(notaId, false))
+        .to.emit(engine, "VerificationResolved")
+        .withArgs(1, notaId, false, 1, 2);
 
-      const resource = await registry.getResource(resourceId);
-      expect(resource.verificationStatus).to.equal(0); // UNVERIFIED
+      expect((await registry.getNota(notaId)).status).to.equal(Status.REGISTERED);
+      expect(await registry.canonicalOf(CONTESTED_ID)).to.equal(ZeroHash);
     });
 
-    it("partial refund to requester on rejection", async function () {
-      const { engine, nota, requester, validators, resourceId } = await loadFixture(deployFixture);
+    it("partial refund to requester on rejection, remainder to the fee manager", async function () {
+      const ctx = await loadFixture(deployFixture);
+      const { engine, nota, requester, feeManagerAddr, notaId } = ctx;
       const balBefore = await nota.balanceOf(requester.address);
-      await engine.connect(requester).requestVerification(resourceId, 0);
+      const feeManagerBefore = await nota.balanceOf(feeManagerAddr.address);
+      await engine.connect(requester).requestVerification(notaId, Level.BASIC);
+      await vote(ctx, notaId, 1, 2);
 
-      await engine.connect(validators[0]).submitAttestation(resourceId, true);
-      await engine.connect(validators[1]).submitAttestation(resourceId, false);
-      await engine.connect(validators[2]).submitAttestation(resourceId, false);
-
-      const balAfter = await nota.balanceOf(requester.address);
       // 50% refund of FEE_BASIC
       const refund = FEE_BASIC / 2n;
-      expect(balAfter).to.equal(balBefore - FEE_BASIC + refund);
+      expect(await nota.balanceOf(requester.address)).to.equal(balBefore - FEE_BASIC + refund);
+      expect(await nota.balanceOf(feeManagerAddr.address)).to.equal(feeManagerBefore + FEE_BASIC - refund);
+    });
+
+    it("a rejected file can be submitted again", async function () {
+      const ctx = await loadFixture(deployFixture);
+      const { engine, registry, requester, notaId } = ctx;
+      await engine.connect(requester).requestVerification(notaId, Level.BASIC);
+      await vote(ctx, notaId, 0, 3);
+      expect((await registry.getNota(notaId)).status).to.equal(Status.REGISTERED);
+
+      await expect(engine.connect(requester).requestVerification(notaId, Level.BASIC))
+        .to.emit(engine, "VerificationRequested")
+        .withArgs(2, notaId, Level.BASIC, requester.address, FEE_BASIC);
+      // Validators vote once per request, so they may vote again on the new one.
+      await vote(ctx, notaId, 3);
+      expect((await registry.getNota(notaId)).status).to.equal(Status.VERIFIED);
     });
   });
 
   describe("Quorum -- ENHANCED (7 attestations, 75%)", function () {
     async function withEnhancedRequest() {
       const base = await deployFixture();
-      const { engine, registry, nota, requester } = base;
-
-      // Register a resource for ENHANCED
-      const id = ethers.toUtf8Bytes("enhanced-res-quorum");
-      await nota.connect(requester).approve(await registry.getAddress(), ethers.MaxUint256);
-      await registry.connect(requester).register(ResourceType.ADDRESS, 5n, id, ethers.hexlify(ethers.randomBytes(32)), "");
-      const resourceId2 = await registry.computeResourceId(ResourceType.ADDRESS, 5n, id);
-
-      await engine.connect(requester).requestVerification(resourceId2, 1); // ENHANCED
-      return { ...base, resourceId: resourceId2 };
+      await base.engine.connect(base.requester).requestVerification(base.notaId, Level.ENHANCED);
+      return base;
     }
 
     it("resolves VERIFIED with 6 approvals out of 7 (>75%)", async function () {
-      const { engine, registry, validators, resourceId } = await loadFixture(withEnhancedRequest);
+      const ctx = await loadFixture(withEnhancedRequest);
       // 6 approve, 1 reject = 85.7%
-      for (let i = 0; i < 6; i++) {
-        await engine.connect(validators[i]).submitAttestation(resourceId, true);
-      }
-      await engine.connect(validators[6]).submitAttestation(resourceId, false);
+      await vote(ctx, ctx.notaId, 6, 1);
 
-      const resource = await registry.getResource(resourceId);
-      expect(resource.verificationStatus).to.equal(2); // VERIFIED
+      const record = await ctx.registry.getNota(ctx.notaId);
+      expect(record.status).to.equal(Status.VERIFIED);
+      expect(record.level).to.equal(Level.ENHANCED);
     });
 
-    it("resolves UNVERIFIED when approval < 75%", async function () {
-      const { engine, registry, validators, resourceId } = await loadFixture(withEnhancedRequest);
+    it("returns to REGISTERED when approval < 75%", async function () {
+      const ctx = await loadFixture(withEnhancedRequest);
       // 5 approve, 2 reject = 71.4%
-      for (let i = 0; i < 5; i++) {
-        await engine.connect(validators[i]).submitAttestation(resourceId, true);
-      }
-      await engine.connect(validators[5]).submitAttestation(resourceId, false);
-      await engine.connect(validators[6]).submitAttestation(resourceId, false);
+      await vote(ctx, ctx.notaId, 5, 2);
 
-      const resource = await registry.getResource(resourceId);
-      expect(resource.verificationStatus).to.equal(0); // UNVERIFIED
+      const record = await ctx.registry.getNota(ctx.notaId);
+      expect(record.status).to.equal(Status.REGISTERED);
+      expect(record.level).to.equal(Level.BASIC);
     });
   });
 
   describe("Quorum -- INSTITUTIONAL (15 attestations, 75%)", function () {
     async function withInstitutionalRequest() {
       const base = await deployFixture();
-      const { engine, registry, nota, requester } = base;
-
-      const id = ethers.toUtf8Bytes("institutional-res-quorum");
-      await nota.connect(requester).approve(await registry.getAddress(), ethers.MaxUint256);
-      await registry.connect(requester).register(ResourceType.ADDRESS, 9n, id, ethers.hexlify(ethers.randomBytes(32)), "");
-      const resourceId2 = await registry.computeResourceId(ResourceType.ADDRESS, 9n, id);
-
-      // Approve large enough for INSTITUTIONAL fee
-      await nota.connect(requester).approve(await engine.getAddress(), ethers.MaxUint256);
-      await engine.connect(requester).requestVerification(resourceId2, 2); // INSTITUTIONAL
-      return { ...base, resourceId: resourceId2 };
+      await base.engine.connect(base.requester).requestVerification(base.notaId, Level.INSTITUTIONAL);
+      return base;
     }
 
     it("resolves VERIFIED with 12 approvals out of 15 (80%)", async function () {
-      const { engine, registry, validators, resourceId } = await loadFixture(withInstitutionalRequest);
-      for (let i = 0; i < 12; i++) {
-        await engine.connect(validators[i]).submitAttestation(resourceId, true);
-      }
-      for (let i = 12; i < 15; i++) {
-        await engine.connect(validators[i]).submitAttestation(resourceId, false);
-      }
+      const ctx = await loadFixture(withInstitutionalRequest);
+      await vote(ctx, ctx.notaId, 12, 3);
 
-      const resource = await registry.getResource(resourceId);
-      expect(resource.verificationStatus).to.equal(2); // VERIFIED
+      const record = await ctx.registry.getNota(ctx.notaId);
+      expect(record.status).to.equal(Status.VERIFIED);
+      expect(record.level).to.equal(Level.INSTITUTIONAL);
     });
 
     it("does not resolve before quorum of 15", async function () {
-      const { engine, registry, validators, resourceId } = await loadFixture(withInstitutionalRequest);
-      for (let i = 0; i < 14; i++) {
-        await engine.connect(validators[i]).submitAttestation(resourceId, true);
-      }
+      const ctx = await loadFixture(withInstitutionalRequest);
+      await vote(ctx, ctx.notaId, 14);
 
-      const resource = await registry.getResource(resourceId);
-      expect(resource.verificationStatus).to.equal(1); // still PENDING
+      expect((await ctx.registry.getNota(ctx.notaId)).status).to.equal(Status.PENDING);
+      expect(await ctx.registry.canonicalOf(CONTESTED_ID)).to.equal(ZeroHash);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Succession and the canonical file
+  // -------------------------------------------------------------------------
+  describe("Canonical file", function () {
+    async function verifiedFixture() {
+      const base = await deployFixture();
+      await base.engine.connect(base.requester).requestVerification(base.notaId, Level.BASIC);
+      await vote(base, base.notaId, QUORUM_BASIC);
+      return base;
+    }
+
+    it("raising the level: the successor replaces the verified file only once it is verified itself", async function () {
+      const ctx = await loadFixture(verifiedFixture);
+      const { engine, registry, requester } = ctx;
+      const successor = await ctx.mintClaim(ctx.issuerA, (c) => {
+        c.supersedes = ctx.notaId;
+        c.resource.name = "Same contract, higher level";
+      });
+
+      await engine.connect(requester).requestVerification(successor, Level.ENHANCED);
+      await vote(ctx, successor, 6);
+      // Still in progress: the resource keeps its verified file.
+      expect((await registry.getNota(ctx.notaId)).status).to.equal(Status.VERIFIED);
+      expect(await registry.canonicalOf(CONTESTED_ID)).to.equal(ctx.notaId);
+
+      await vote(ctx, successor, 1, 0, 6);
+      expect((await registry.getNota(ctx.notaId)).status).to.equal(Status.SUPERSEDED);
+      const record = await registry.getNota(successor);
+      expect(record.status).to.equal(Status.VERIFIED);
+      expect(record.level).to.equal(Level.ENHANCED);
+      expect(await registry.canonicalOf(CONTESTED_ID)).to.equal(successor);
+    });
+
+    it("a rejected successor leaves the verified file in place", async function () {
+      const ctx = await loadFixture(verifiedFixture);
+      const successor = await ctx.mintClaim(ctx.issuerA, (c) => {
+        c.supersedes = ctx.notaId;
+        c.resource.name = "Rejected change";
+      });
+      await ctx.engine.connect(ctx.requester).requestVerification(successor, Level.BASIC);
+      await vote(ctx, successor, 0, 3);
+
+      expect((await ctx.registry.getNota(successor)).status).to.equal(Status.REGISTERED);
+      expect((await ctx.registry.getNota(ctx.notaId)).status).to.equal(Status.VERIFIED);
+      expect(await ctx.registry.canonicalOf(CONTESTED_ID)).to.equal(ctx.notaId);
+    });
+
+    it("when two issuers' requests are open at once, the first approval takes the slot", async function () {
+      const ctx = await loadFixture(deployFixture);
+      const { engine, registry, nota, requester } = ctx;
+      const competing = await ctx.mintClaim(ctx.issuerB);
+
+      // Both requests pass the prerequisites: the resource has no canonical file yet.
+      await engine.connect(requester).requestVerification(ctx.notaId, Level.BASIC);
+      await engine.connect(requester).requestVerification(competing, Level.BASIC);
+
+      await vote(ctx, ctx.notaId, QUORUM_BASIC);
+      expect(await registry.canonicalOf(CONTESTED_ID)).to.equal(ctx.notaId);
+
+      // The second quorum also approves, but a resource has one verified issuer at a time.
+      const balBefore = await nota.balanceOf(requester.address);
+      const heldBefore = await nota.balanceOf(await engine.getAddress());
+      await vote(ctx, competing, QUORUM_BASIC - 1, 0, 3);
+      await expect(engine.connect(ctx.validators[5]).submitAttestation(competing, true))
+        .to.emit(engine, "VerificationResolved")
+        .withArgs(2, competing, false, 3, 0);
+
+      expect((await registry.getNota(competing)).status).to.equal(Status.REGISTERED);
+      expect(await registry.canonicalOf(CONTESTED_ID)).to.equal(ctx.notaId);
+      // Settled as a rejection: half the fee back to the requester, none of it left behind.
+      expect(await nota.balanceOf(requester.address)).to.equal(balBefore + FEE_BASIC / 2n);
+      expect(await nota.balanceOf(await engine.getAddress())).to.equal(heldBefore - FEE_BASIC);
     });
   });
 
@@ -320,9 +547,9 @@ describe("VerificationEngine", function () {
     });
 
     it("requestVerification reverts when paused", async function () {
-      const { engine, requester, resourceId } = await loadFixture(deployFixture);
+      const { engine, requester, notaId } = await loadFixture(deployFixture);
       await engine.pause();
-      await expect(engine.connect(requester).requestVerification(resourceId, 0))
+      await expect(engine.connect(requester).requestVerification(notaId, Level.BASIC))
         .to.be.revertedWithCustomError(engine, "EnforcedPause");
     });
 
