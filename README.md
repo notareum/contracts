@@ -50,7 +50,7 @@ This repository is the reference implementation of that on-chain side. It follow
 | [`NotareumVerificationEngine`](contracts/NotareumVerificationEngine.sol) | Social verification. Takes a request for a minted file, collects attestations from staked validators, and resolves it by quorum. An approved file becomes `VERIFIED` and canonical for its resource. |
 | [`NotareumValidatorStaking`](contracts/NotareumValidatorStaking.sol) | Validators stake NOTA. Four tiers are assigned by stake, each with a daily verification limit, a slash rate, and a reward multiplier. Unstaking has a 14-day unbonding period. |
 | [`NotareumSlashingManager`](contracts/NotareumSlashingManager.sol) | Bonded disputes against validators. A guilty verdict slashes the validator and rewards the reporter; an innocent one burns the bond. |
-| [`NotareumFeeManager`](contracts/NotareumFeeManager.sol) | Splits collected fees between a burn, the treasury, and validator rewards. |
+| [`NotareumFeeManager`](contracts/NotareumFeeManager.sol) | Splits collected fees between a burn, the treasury, and validator rewards. Fees are paid in through `collectFee`; an operator calls `distributeFees` with the validators to reward. |
 | [`NotareumNOTAToken`](contracts/NotareumNOTAToken.sol) | NOTA, the ERC-20 utility and governance token, with permit, votes, burn, and pause. |
 | [`NotareumVeNOTA`](contracts/NotareumVeNOTA.sol) | Vote escrow. Locking NOTA for 91 days to 4 years mints an ERC-721 position whose voting power decays linearly to expiry. |
 | [`NotareumAccessManager`](contracts/NotareumAccessManager.sol) | OpenZeppelin `AccessManager` with the protocol's named roles and the function-level permissions of every contract above. |
@@ -141,7 +141,7 @@ Every privileged function is `restricted` and answers to `NotareumAccessManager`
 | `ROLE_SLASHING_ARBITRATOR` | 3 | Resolve and dismiss disputes, slash, add entries to the denylist. |
 | `ROLE_TREASURY` | 4 | Reserved for treasury operations. |
 | `ROLE_PAUSER` | 5 | Pause and unpause any contract. |
-| `ROLE_OPERATOR` | 6 | Contract-to-contract calls: change a file's status, record verifications, accrue rewards, mint and burn NOTA. |
+| `ROLE_OPERATOR` | 6 | Contract-to-contract calls: change a file's status, record verifications, accrue rewards, mint and burn NOTA. Also collects fees into the FeeManager and distributes them. |
 
 ## Getting started
 
@@ -180,7 +180,7 @@ npx hardhat run scripts/deploy-all.ts --network localhost
 
 The script prints every address when it finishes. Two things to know about what it leaves undone:
 
-- **It grants no roles.** The deployer stays admin and nothing else holds a role. Until the VerificationEngine holds `ROLE_OPERATOR` it cannot change a file's status, so `requestVerification` reverts. Likewise the SlashingManager needs `ROLE_SLASHING_ARBITRATOR` before a guilty verdict can slash a stake. On a local node, grant them from the Hardhat console:
+- **It grants no roles.** The deployer stays admin and nothing else holds a role. Until the VerificationEngine holds `ROLE_OPERATOR` it cannot change a file's status, so `requestVerification` reverts. The same role lets it pay the unrefunded part of a rejected request's fee into the FeeManager. Likewise the SlashingManager needs `ROLE_SLASHING_ARBITRATOR` before a guilty verdict can slash a stake. On a local node, grant them from the Hardhat console:
 
   ```js
   // npx hardhat console --network localhost
