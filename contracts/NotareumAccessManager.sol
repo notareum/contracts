@@ -120,9 +120,20 @@ contract NotareumAccessManager is AccessManager {
     }
 
     function _configureNotaRegistryPermissions(address target) internal {
-        _setTargetFunctionRole(target, bytes4(keccak256("setVerificationStatus(bytes32,uint8)")), ROLE_OPERATOR);
+        // Lifecycle transitions: VerificationEngine and SlashingManager
+        _setTargetFunctionRole(target, bytes4(keccak256("setStatus(bytes32,uint8)")), ROLE_OPERATOR);
+        _setTargetFunctionRole(target, bytes4(keccak256("setVerified(bytes32,uint8)")), ROLE_OPERATOR);
+        // Gate replacement and mint parameters
+        _setTargetFunctionRole(target, bytes4(keccak256("setConformanceGate(address)")), ROLE_PROTOCOL_ADMIN);
+        _setTargetFunctionRole(target, bytes4(keccak256("setMintFee(uint256)")), ROLE_PROTOCOL_ADMIN);
         _setTargetFunctionRole(target, bytes4(keccak256("setAliasFee(uint256)")), ROLE_PROTOCOL_ADMIN);
         _setTargetFunctionRole(target, bytes4(keccak256("setFeeCollector(address)")), ROLE_PROTOCOL_ADMIN);
+        _setTargetFunctionRole(target, bytes4(keccak256("setMaxMetadataBytes(uint32)")), ROLE_PROTOCOL_ADMIN);
+        // Denylist: the protocol admin adds and removes, the arbitrator only adds
+        _setTargetFunctionRole(target, bytes4(keccak256("setDenied(bytes32,bool)")), ROLE_PROTOCOL_ADMIN);
+        _setTargetFunctionRole(target, bytes4(keccak256("setIssuerDenied(address,bool)")), ROLE_PROTOCOL_ADMIN);
+        _setTargetFunctionRole(target, bytes4(keccak256("denyResource(bytes32)")), ROLE_SLASHING_ARBITRATOR);
+        _setTargetFunctionRole(target, bytes4(keccak256("denyIssuer(address)")), ROLE_SLASHING_ARBITRATOR);
         _setTargetFunctionRole(target, bytes4(keccak256("addResourceType(uint8,string)")), ROLE_PROTOCOL_ADMIN);
         _setTargetFunctionRole(target, bytes4(keccak256("removeResourceType(uint8)")), ROLE_PROTOCOL_ADMIN);
         _setTargetFunctionRole(target, bytes4(keccak256("pause()")), ROLE_PAUSER);
