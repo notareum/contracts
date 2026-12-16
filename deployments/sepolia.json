@@ -1,0 +1,19 @@
+{
+  "network": "sepolia",
+  "chainId": 11155111,
+  "deployedAt": "2026-12-15T18:49:36.000Z",
+  "deployer": "0xd793F919D749b3E5ea425A644f4C14a2Ee7C8CfF",
+  "startBlock": 12344625,
+  "registryBlock": 12344629,
+  "contracts": {
+    "NotareumAccessManager": "0x75A8431b6C1371A1388d82B2B55Cb454689615d4",
+    "NotareumNOTAToken": "0x1c8b99e850Ecf2dCEe1895D98eBC4f8f9fa51010",
+    "NotareumVeNOTA": "0xb8F446e4C6a2ac9dCae42dc9F87C73d6868b540f",
+    "NotareumValidatorStaking": "0xF8b94cb73dB1Ce15DFaC3Af055cC109d16c43ab1",
+    "NotareumNotaRegistry": "0xD3246f4524E97224ddEe101Cf17869515EB65B08",
+    "NotareumConformanceGate": "0x36de4dc39e42ebe4A8FF2b66a453C9D6A8e87B84",
+    "NotareumFeeManager": "0xF9E1bA65374Bf1190BAd900bc98AD7D10cc1A08A",
+    "NotareumSlashingManager": "0xD887c7f4eC6493cE7a828676A06e0BD011AD7Bad",
+    "NotareumVerificationEngine": "0x270EA2Da0dF1f63bEe78c3bED4921Ad5cf149978"
+  }
+}
