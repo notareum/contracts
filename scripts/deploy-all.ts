@@ -24,7 +24,7 @@
  *   npx hardhat run scripts/deploy-all.ts --network <network>
  *
  * Required Environment Variables:
- *   - WALLET_KEY: Deployer private key
+ *   - PRIVATE_KEY: Deployer private key (public networks only)
  */
 
 import { ethers } from "hardhat";
