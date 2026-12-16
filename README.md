@@ -208,7 +208,23 @@ Copy [`.env.example`](.env.example) to `.env`, which is gitignored, and set `PRI
 npx hardhat run scripts/deploy-all.ts --network sepolia
 ```
 
-No deployment addresses are published yet.
+### Testnet deployments
+
+Sources are verified on each explorer. [`deployments/`](deployments) holds the same addresses as JSON, with the deployer and the first block to scan for events. Polygon Amoy, BNB Smart Chain Testnet and Base Sepolia share one set of addresses.
+
+| Contract | Ethereum Sepolia | Polygon Amoy, BNB Smart Chain Testnet and Base Sepolia |
+| --- | --- | --- |
+| `NotareumAccessManager` | [`0x75A8431b6C1371A1388d82B2B55Cb454689615d4`](https://sepolia.etherscan.io/address/0x75A8431b6C1371A1388d82B2B55Cb454689615d4#code) | `0x9A51579F2D7A43Ec76037635B9500F1690aa1De1` ([Polygon](https://amoy.polygonscan.com/address/0x9A51579F2D7A43Ec76037635B9500F1690aa1De1#code), [BNB](https://testnet.bscscan.com/address/0x9A51579F2D7A43Ec76037635B9500F1690aa1De1#code), [Base](https://sepolia.basescan.org/address/0x9A51579F2D7A43Ec76037635B9500F1690aa1De1#code)) |
+| `NotareumNOTAToken` | [`0x1c8b99e850Ecf2dCEe1895D98eBC4f8f9fa51010`](https://sepolia.etherscan.io/address/0x1c8b99e850Ecf2dCEe1895D98eBC4f8f9fa51010#code) | `0x8e97fb4A4F789E5dDf90C55d7bd2251BF77bBdDE` ([Polygon](https://amoy.polygonscan.com/address/0x8e97fb4A4F789E5dDf90C55d7bd2251BF77bBdDE#code), [BNB](https://testnet.bscscan.com/address/0x8e97fb4A4F789E5dDf90C55d7bd2251BF77bBdDE#code), [Base](https://sepolia.basescan.org/address/0x8e97fb4A4F789E5dDf90C55d7bd2251BF77bBdDE#code)) |
+| `NotareumVeNOTA` | [`0xb8F446e4C6a2ac9dCae42dc9F87C73d6868b540f`](https://sepolia.etherscan.io/address/0xb8F446e4C6a2ac9dCae42dc9F87C73d6868b540f#code) | `0x7D46a0b09b93c45f722997cea2c37A9cd6B63707` ([Polygon](https://amoy.polygonscan.com/address/0x7D46a0b09b93c45f722997cea2c37A9cd6B63707#code), [BNB](https://testnet.bscscan.com/address/0x7D46a0b09b93c45f722997cea2c37A9cd6B63707#code), [Base](https://sepolia.basescan.org/address/0x7D46a0b09b93c45f722997cea2c37A9cd6B63707#code)) |
+| `NotareumValidatorStaking` | [`0xF8b94cb73dB1Ce15DFaC3Af055cC109d16c43ab1`](https://sepolia.etherscan.io/address/0xF8b94cb73dB1Ce15DFaC3Af055cC109d16c43ab1#code) | `0x0F7dc15E004b434bD5BDDF48782FeA483754047A` ([Polygon](https://amoy.polygonscan.com/address/0x0F7dc15E004b434bD5BDDF48782FeA483754047A#code), [BNB](https://testnet.bscscan.com/address/0x0F7dc15E004b434bD5BDDF48782FeA483754047A#code), [Base](https://sepolia.basescan.org/address/0x0F7dc15E004b434bD5BDDF48782FeA483754047A#code)) |
+| `NotareumNotaRegistry` | [`0xD3246f4524E97224ddEe101Cf17869515EB65B08`](https://sepolia.etherscan.io/address/0xD3246f4524E97224ddEe101Cf17869515EB65B08#code) | `0x92580851818Bd4CcAc7D622902c1e797b899Ce38` ([Polygon](https://amoy.polygonscan.com/address/0x92580851818Bd4CcAc7D622902c1e797b899Ce38#code), [BNB](https://testnet.bscscan.com/address/0x92580851818Bd4CcAc7D622902c1e797b899Ce38#code), [Base](https://sepolia.basescan.org/address/0x92580851818Bd4CcAc7D622902c1e797b899Ce38#code)) |
+| `NotareumConformanceGate` | [`0x36de4dc39e42ebe4A8FF2b66a453C9D6A8e87B84`](https://sepolia.etherscan.io/address/0x36de4dc39e42ebe4A8FF2b66a453C9D6A8e87B84#code) | `0xF716e410cCbD2eFd7b84b90894624cf778028db5` ([Polygon](https://amoy.polygonscan.com/address/0xF716e410cCbD2eFd7b84b90894624cf778028db5#code), [BNB](https://testnet.bscscan.com/address/0xF716e410cCbD2eFd7b84b90894624cf778028db5#code), [Base](https://sepolia.basescan.org/address/0xF716e410cCbD2eFd7b84b90894624cf778028db5#code)) |
+| `NotareumFeeManager` | [`0xF9E1bA65374Bf1190BAd900bc98AD7D10cc1A08A`](https://sepolia.etherscan.io/address/0xF9E1bA65374Bf1190BAd900bc98AD7D10cc1A08A#code) | `0xC234D4E38A42efeF680ED5557E7Ee9FB8F1a52d5` ([Polygon](https://amoy.polygonscan.com/address/0xC234D4E38A42efeF680ED5557E7Ee9FB8F1a52d5#code), [BNB](https://testnet.bscscan.com/address/0xC234D4E38A42efeF680ED5557E7Ee9FB8F1a52d5#code), [Base](https://sepolia.basescan.org/address/0xC234D4E38A42efeF680ED5557E7Ee9FB8F1a52d5#code)) |
+| `NotareumSlashingManager` | [`0xD887c7f4eC6493cE7a828676A06e0BD011AD7Bad`](https://sepolia.etherscan.io/address/0xD887c7f4eC6493cE7a828676A06e0BD011AD7Bad#code) | `0x41B970D04260024065A70Ab50B974EAF57079241` ([Polygon](https://amoy.polygonscan.com/address/0x41B970D04260024065A70Ab50B974EAF57079241#code), [BNB](https://testnet.bscscan.com/address/0x41B970D04260024065A70Ab50B974EAF57079241#code), [Base](https://sepolia.basescan.org/address/0x41B970D04260024065A70Ab50B974EAF57079241#code)) |
+| `NotareumVerificationEngine` | [`0x270EA2Da0dF1f63bEe78c3bED4921Ad5cf149978`](https://sepolia.etherscan.io/address/0x270EA2Da0dF1f63bEe78c3bED4921Ad5cf149978#code) | `0x0beCA40cb0fB42eF547ffc38aE2AF506AB65DEF8` ([Polygon](https://amoy.polygonscan.com/address/0x0beCA40cb0fB42eF547ffc38aE2AF506AB65DEF8#code), [BNB](https://testnet.bscscan.com/address/0x0beCA40cb0fB42eF547ffc38aE2AF506AB65DEF8#code), [Base](https://sepolia.basescan.org/address/0x0beCA40cb0fB42eF547ffc38aE2AF506AB65DEF8#code)) |
+
+On all four networks the VerificationEngine holds `ROLE_OPERATOR` and the SlashingManager holds `ROLE_SLASHING_ARBITRATOR`. The deployer is the admin, the fee collector and the treasury, and received the initial NOTA supply.
 
 ## Repository layout
 
@@ -220,6 +236,7 @@ contracts/
 ├── scripts/
 │   └── deploy-all.ts   Ordered deployment of the whole protocol
 ├── ignition/modules/   Hardhat Ignition module per contract
+├── deployments/        Testnet addresses, one JSON file per network
 ├── hardhat.config.ts   Solidity 0.8.27, optimizer 200 runs, EVM "cancun"
 └── .env.example
 ```
