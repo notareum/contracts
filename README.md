@@ -39,7 +39,7 @@ A `.nota` file is a portable, signed container for a blockchain resource: a wall
 
 This repository is the reference implementation of that on-chain side. It follows [protocol v1.1](https://github.com/notareum/protocol/tree/main/v1.1), which is still a draft.
 
-> **Status: pre-release.** The v1.1 specification is a draft, no audit report is published here, and the Hardhat config defines no public network. Treat everything in this repository as subject to change.
+> **Status: pre-release.** The v1.1 specification is a draft, no audit report is published here, and the Hardhat config defines testnets only. Treat everything in this repository as subject to change.
 
 ## Contracts
 
@@ -193,7 +193,20 @@ The script prints every address when it finishes. Two things to know about what 
 
 ### Other networks
 
-`hardhat.config.ts` defines only `hardhat` and `localhost`. To deploy anywhere else, add a network entry of your own. [`.env.example`](.env.example) lists the variables such an entry would normally read (`PRIVATE_KEY`, `ALCHEMY_API_KEY`, `ETHERSCAN_API_KEY`); copy it to `.env`, which is gitignored.
+`hardhat.config.ts` also defines four testnets:
+
+| Network | `--network` | Chain ID |
+| --- | --- | --- |
+| Ethereum Sepolia | `sepolia` | 11155111 |
+| Polygon Amoy | `polygonAmoy` | 80002 |
+| BNB Smart Chain Testnet | `bscTestnet` | 97 |
+| Base Sepolia | `baseSepolia` | 84532 |
+
+Copy [`.env.example`](.env.example) to `.env`, which is gitignored, and set `PRIVATE_KEY` to a testnet-only deployer key. A full deployment uses about 20 million gas. Public RPC endpoints are used unless you set your own, and `ETHERSCAN_API_KEY` is needed only to verify sources.
+
+```bash
+npx hardhat run scripts/deploy-all.ts --network sepolia
+```
 
 No deployment addresses are published yet.
 
