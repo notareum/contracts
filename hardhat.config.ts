@@ -48,6 +48,10 @@ const config: HardhatUserConfig = {
       accounts,
     },
   },
+  // A single key selects the Etherscan v2 API, which serves every chain above.
+  etherscan: {
+    apiKey: process.env.ETHERSCAN_API_KEY || "",
+  },
   paths: {
     sources: "./contracts",
     tests: "./test",
