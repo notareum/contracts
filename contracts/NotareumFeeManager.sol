@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.27;
 
-import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
-import {AccessManaged} from "@openzeppelin/contracts/access/manager/AccessManaged.sol";
+import {PausableUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
+import {AccessManagedUpgradeable} from "@openzeppelin/contracts-upgradeable/access/manager/AccessManagedUpgradeable.sol";
+import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
@@ -12,9 +13,11 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
  * @notice Collects protocol fees (verification, alias registration, dispute bonds),
  *         applies a configurable burn percentage, routes a portion to the treasury,
  *         and distributes the remainder to validators.
+ * @dev Runs behind an ERC-1967 proxy and is upgraded through UUPS. Append new storage
+ *      variables after the existing ones; never reorder, retype or remove one.
  * @custom:security-contact security@notareum.com
  */
-contract NotareumFeeManager is Pausable, AccessManaged {
+contract NotareumFeeManager is PausableUpgradeable, AccessManagedUpgradeable, UUPSUpgradeable {
     using SafeERC20 for IERC20;
 
     // -------------------------------------------------------------------------
@@ -32,7 +35,7 @@ contract NotareumFeeManager is Pausable, AccessManaged {
     // -------------------------------------------------------------------------
     // Storage
     // -------------------------------------------------------------------------
-    IERC20 public immutable nota;
+    IERC20 public nota;
 
     /// @notice Address of the burn sink (dead address or NOTAToken for real burns).
     address public burnAddress;
@@ -80,20 +83,28 @@ contract NotareumFeeManager is Pausable, AccessManaged {
     event ContractUnpaused(address indexed by);
 
     // -------------------------------------------------------------------------
-    // Constructor
+    // Initialization
     // -------------------------------------------------------------------------
+    /// @custom:oz-upgrades-unsafe-allow constructor
+    constructor() {
+        _disableInitializers();
+    }
+
     /**
      * @param _nota The NOTA token address.
      * @param _burnAddress The burn sink address.
      * @param _treasury The protocol treasury address.
      * @param initialAuthority The AccessManager contract address.
      */
-    constructor(
+    function initialize(
         address _nota,
         address _burnAddress,
         address _treasury,
         address initialAuthority
-    ) AccessManaged(initialAuthority) {
+    ) external initializer {
+        __Pausable_init();
+        __AccessManaged_init(initialAuthority);
+
         if (_nota == address(0)) revert ZeroAddress();
         if (_burnAddress == address(0)) revert ZeroAddress();
         if (_treasury == address(0)) revert ZeroAddress();
@@ -256,4 +267,10 @@ contract NotareumFeeManager is Pausable, AccessManaged {
     function pendingReward(address validator) external view returns (uint256 reward) {
         return _validatorRewards[validator];
     }
+
+    /**
+     * @dev Upgrades answer to the AccessManager, which assigns `upgradeToAndCall` to
+     *      ROLE_UPGRADER. They stay available while the contract is paused.
+     */
+    function _authorizeUpgrade(address newImplementation) internal override restricted {}
 }
