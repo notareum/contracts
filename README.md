@@ -294,7 +294,6 @@ This implementation does not follow v1.1 in these places yet:
 - **Request expiry.** A social verification request has no deadline, and there is no `expireRequest`.
 - **Signature size.** The gate does not cap a signature at 4,096 bytes.
 - **Gate replacement role.** `setConformanceGate` answers to `ROLE_PROTOCOL_ADMIN`; the dedicated `ROLE_GATE_ADMIN` with its 7-day delay does not exist.
-- **Upgradeability.** The specification's security chapter still says that the contracts are not upgradeable. Here they are, as described under [Upgrades](#upgrades).
 - **Content reports.** `NotareumSlashingManager` handles disputes against validators only. `reportNota` and its resolution functions are not implemented.
 
 The protocol [changelog](https://github.com/notareum/protocol/blob/main/CHANGELOG.md) tracks these.
