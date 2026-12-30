@@ -20,7 +20,7 @@
   <img src="https://img.shields.io/badge/solidity-0.8.27-363636?logo=solidity" alt="Solidity 0.8.27" />
   <img src="https://img.shields.io/badge/built%20with-Hardhat-f7df1e" alt="Built with Hardhat" />
   <img src="https://img.shields.io/badge/OpenZeppelin-5.x-4e5ee4?logo=openzeppelin" alt="OpenZeppelin 5.x" />
-  <a href="https://github.com/notareum/protocol/tree/main/v1.1"><img src="https://img.shields.io/badge/protocol-v1.1%20draft-blue" alt="Protocol v1.1 (draft)" /></a>
+  <a href="https://github.com/notareum/protocol/tree/main/v1.1"><img src="https://img.shields.io/badge/protocol-v1.1-blue" alt="Protocol v1.1" /></a>
 </p>
 
 <p align="center">
@@ -37,9 +37,9 @@
 
 A `.nota` file is a portable, signed container for a blockchain resource: a wallet address, a contract, a transaction, an NFT, or an IPFS CID. Under protocol v1.1 a file exists only once its content has been **minted** through these contracts, so every `.nota` file has an on-chain record from the moment it is created.
 
-This repository is the reference implementation of that on-chain side. It follows [protocol v1.1](https://github.com/notareum/protocol/tree/main/v1.1), which is still a draft.
+This repository is the reference implementation of that on-chain side. It follows [protocol v1.1](https://github.com/notareum/protocol/tree/main/v1.1), the active version.
 
-> **Status: pre-release.** The v1.1 specification is a draft, no audit report is published here, and the Hardhat config defines testnets only. Treat everything in this repository as subject to change.
+> **Status: pre-release.** No audit report is published here, and the Hardhat config defines testnets only. Treat everything in this repository as subject to change.
 
 ## Contracts
 
@@ -249,7 +249,7 @@ Application code should not need this repository. The [TypeScript SDK](https://g
 
 ## Where the code trails the specification
 
-The v1.1 draft states a few rules that were written after this implementation and are not enforced here yet:
+v1.1 states a few rules that were written after this implementation and are not enforced here yet:
 
 - **Request expiry.** A social verification request has no deadline, and there is no `expireRequest`.
 - **Signature size.** The gate does not cap a signature at 4,096 bytes.
