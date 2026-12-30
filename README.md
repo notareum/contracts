@@ -56,7 +56,7 @@ This repository is the reference implementation of that on-chain side. It follow
 | [`NotareumAccessManager`](contracts/NotareumAccessManager.sol) | OpenZeppelin `AccessManager` with the protocol's named roles and the function-level permissions of every contract above. |
 | [`NotareumNotaTypes`](contracts/NotareumNotaTypes.sol) | Shared structs, enums, interfaces, and the `NotaHash` library that derives `notaId` and `resourceId`. |
 
-`contracts/mocks/` holds a mock gate and an ERC-1271 wallet used only by the tests.
+Seven of these contracts run behind proxies and can be upgraded; see [Upgrades](#upgrades). `contracts/mocks/` holds a mock gate, an ERC-1271 wallet, and next versions of two contracts, used only by the tests.
 
 ## How a file is minted
 
@@ -93,7 +93,7 @@ A file's status moves through `REGISTERED`, `PENDING`, `VERIFIED`, `DISPUTED`, `
 
 ## Parameters in the code
 
-These are constants or constructor defaults in this repository. The [protocol spec](https://github.com/notareum/protocol) is the authority on what they should be.
+These are constants or initializer defaults in this repository. The [protocol spec](https://github.com/notareum/protocol) is the authority on what they should be.
 
 **Social verification** (`NotareumVerificationEngine`)
 
@@ -142,6 +142,41 @@ Every privileged function is `restricted` and answers to `NotareumAccessManager`
 | `ROLE_TREASURY` | 4 | Reserved for treasury operations. |
 | `ROLE_PAUSER` | 5 | Pause and unpause any contract. |
 | `ROLE_OPERATOR` | 6 | Contract-to-contract calls: change a file's status, record verifications, accrue rewards, mint and burn NOTA. Also collects fees into the FeeManager and distributes them. |
+| `ROLE_UPGRADER` | 8 | Upgrade any contract that runs behind a proxy, and nothing else. |
+
+ID 7 is reserved: the specification assigns it to `ROLE_GATE_ADMIN`, which is not implemented here yet.
+
+## Upgrades
+
+Seven contracts are UUPS proxies (ERC-1967): `NotareumNOTAToken`, `NotareumVeNOTA`, `NotareumValidatorStaking`, `NotareumNotaRegistry`, `NotareumFeeManager`, `NotareumSlashingManager`, and `NotareumVerificationEngine`. An upgrade replaces the code behind the proxy. The address, the balances, and all stored state stay. For the registry this also means that every `notaId` stays valid, because the EIP-712 domain it is computed under contains the registry's address.
+
+Two contracts are not proxies:
+
+- **`NotareumConformanceGate`** holds no state. It is replaced with `setConformanceGate`, and each record stores the ruleset that admitted it.
+- **`NotareumAccessManager`** decides who may upgrade everything else. To replace it, move each contract to a new manager with `updateAuthority`.
+
+`upgradeToAndCall` answers to `ROLE_UPGRADER`. **An upgrade can change any rule in these contracts, including the caps and delays that bind the other roles**, so on a public network grant the role to a multisig or governor, and with an execution delay of at least the 7 days that the specification requires for replacing the gate:
+
+```js
+await am.grantRole(8, "<multisig address>", 7 * 24 * 60 * 60); // ROLE_UPGRADER, 7-day delay
+```
+
+An upgrade is then announced on-chain by `schedule`, can be cancelled during the delay, and is executed afterwards. `ROLE_ADMIN` can grant the role without a delay, so the guarantee is only as strong as the control over `ROLE_ADMIN`. Upgrades work while a contract is paused.
+
+To upgrade a contract, change it in place and run:
+
+```bash
+CONTRACT=NotareumNotaRegistry npx hardhat run scripts/upgrade.ts --network sepolia
+```
+
+The script checks the new version and its storage layout against the deployed one, deploys the implementation, and then upgrades, schedules, or prints the call for the account that holds the role. With a delay, run it again once the delay has passed. The header of [`scripts/upgrade.ts`](scripts/upgrade.ts) lists its options.
+
+Rules for changing an upgradeable contract:
+
+- Add new storage variables after the existing ones. Never reorder, retype, or remove one.
+- Set new variables in a new `reinitializer(n)` function and run it inside the upgrade (`CALL` and `ARGS`). A constructor or an inline initial value has no effect on a proxy.
+- A new restricted function answers to `ROLE_ADMIN` until the admin assigns it with `setTargetFunctionRole`.
+- Commit `.openzeppelin/<network>.json` after every deployment and upgrade. The layout check reads it.
 
 ## Getting started
 
@@ -178,9 +213,9 @@ npx hardhat node
 npx hardhat run scripts/deploy-all.ts --network localhost
 ```
 
-The script prints every address when it finishes. Two things to know about what it leaves undone:
+The script prints every address when it finishes. For a contract behind a proxy that is the proxy's address, the one to use everywhere. Two things to know about what it leaves undone:
 
-- **It grants no roles.** The deployer stays admin and nothing else holds a role. Until the VerificationEngine holds `ROLE_OPERATOR` it cannot change a file's status, so `requestVerification` reverts. The same role lets it pay the unrefunded part of a rejected request's fee into the FeeManager. Likewise the SlashingManager needs `ROLE_SLASHING_ARBITRATOR` before a guilty verdict can slash a stake. On a local node, grant them from the Hardhat console:
+- **It grants no roles.** The deployer stays admin and nothing else holds a role, so nothing can be upgraded until `ROLE_UPGRADER` is granted. Until the VerificationEngine holds `ROLE_OPERATOR` it cannot change a file's status, so `requestVerification` reverts. The same role lets it pay the unrefunded part of a rejected request's fee into the FeeManager. Likewise the SlashingManager needs `ROLE_SLASHING_ARBITRATOR` before a guilty verdict can slash a stake. On a local node, grant them from the Hardhat console:
 
   ```js
   // npx hardhat console --network localhost
@@ -202,11 +237,13 @@ The script prints every address when it finishes. Two things to know about what 
 | BNB Smart Chain Testnet | `bscTestnet` | 97 |
 | Base Sepolia | `baseSepolia` | 84532 |
 
-Copy [`.env.example`](.env.example) to `.env`, which is gitignored, and set `PRIVATE_KEY` to a testnet-only deployer key. A full deployment uses about 20 million gas. Public RPC endpoints are used unless you set your own, and `ETHERSCAN_API_KEY` is needed only to verify sources.
+Copy [`.env.example`](.env.example) to `.env`, which is gitignored, and set `PRIVATE_KEY` to a testnet-only deployer key. A full deployment uses about 26 million gas. Public RPC endpoints are used unless you set your own, and `ETHERSCAN_API_KEY` is needed only to verify sources.
 
 ```bash
 npx hardhat run scripts/deploy-all.ts --network sepolia
 ```
+
+If the script is cut off, run it again and it continues where it stopped. When it finishes it writes `deployments/<network>.json`.
 
 ### Testnet deployments
 
@@ -231,12 +268,15 @@ On all four networks the VerificationEngine holds `ROLE_OPERATOR` and the Slashi
 ```
 contracts/
 ├── contracts/          Solidity sources
-│   └── mocks/          Test-only mocks
+│   ├── mocks/          Test-only mocks
+│   └── proxy/          Compiles OpenZeppelin's ERC1967Proxy with the project
 ├── test/               One suite per contract, plus helpers that build and sign content
 ├── scripts/
-│   └── deploy-all.ts   Ordered deployment of the whole protocol
+│   ├── deploy-all.ts   Ordered deployment of the whole protocol
+│   └── upgrade.ts      Checks and upgrades one contract
 ├── ignition/modules/   Hardhat Ignition module per contract
 ├── deployments/        Testnet addresses, one JSON file per network
+├── .openzeppelin/      Implementations behind the proxies, for storage-layout checks
 ├── hardhat.config.ts   Solidity 0.8.27, optimizer 200 runs, EVM "cancun"
 └── .env.example
 ```
@@ -247,13 +287,14 @@ contracts/
 
 Application code should not need this repository. The [TypeScript SDK](https://github.com/notareum/notareum-ts-sdk) ships the ABIs of all nine contracts as typed constants and wraps the mint flow, registry reads, verification, staking, and governance.
 
-## Where the code trails the specification
+## Where the code and the specification differ
 
-v1.1 states a few rules that were written after this implementation and are not enforced here yet:
+This implementation does not follow v1.1 in these places yet:
 
 - **Request expiry.** A social verification request has no deadline, and there is no `expireRequest`.
 - **Signature size.** The gate does not cap a signature at 4,096 bytes.
 - **Gate replacement role.** `setConformanceGate` answers to `ROLE_PROTOCOL_ADMIN`; the dedicated `ROLE_GATE_ADMIN` with its 7-day delay does not exist.
+- **Upgradeability.** The specification's security chapter still says that the contracts are not upgradeable. Here they are, as described under [Upgrades](#upgrades).
 - **Content reports.** `NotareumSlashingManager` handles disputes against validators only. `reportNota` and its resolution functions are not implemented.
 
 The protocol [changelog](https://github.com/notareum/protocol/blob/main/CHANGELOG.md) tracks these.
