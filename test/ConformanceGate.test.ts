@@ -174,7 +174,7 @@ describe("ConformanceGate", function () {
   });
 
   describe("Ruleset", function () {
-    it("reports ruleset 1 and the draft time parameters", async function () {
+    it("reports ruleset 1 and the time parameters", async function () {
       const { gate, registry } = await loadFixture(deployRegistryFixture);
       expect(await gate.RULESET()).to.equal(1);
       expect(await gate.MINT_WINDOW()).to.equal(DAY);

@@ -64,7 +64,7 @@ describe("NotaRegistry", function () {
   // Deployment
   // -------------------------------------------------------------------------
   describe("Deployment", function () {
-    it("starts with the draft v1.1 parameters", async function () {
+    it("starts with the v1.1 parameters", async function () {
       const { registry, gate, nota, feeCollector } = await loadFixture(deployRegistryFixture);
       expect(await registry.nota()).to.equal(await nota.getAddress());
       expect(await registry.mintFee()).to.equal(0);
