@@ -208,6 +208,107 @@ describe("SlashingManager", function () {
     });
   });
 
+  // The contract holds the bonds of every open dispute in one balance. A verdict may only
+  // move the bond of its own dispute and the stake it slashed.
+  describe("resolveDispute -- where the reward comes from", function () {
+    /** `validator` and a second validator are both reported, by two different reporters. */
+    async function withTwoOpenDisputes() {
+      const base = await deployFixture();
+      const { slashing, staking, nota, reporter, innocent: otherReporter, validator, resourceId, evidence } = base;
+      const otherValidator = (await ethers.getSigners())[5];
+      await nota.transfer(otherValidator.address, BASIC_MIN);
+      await nota.connect(otherValidator).approve(await staking.getAddress(), ethers.MaxUint256);
+      await staking.connect(otherValidator).stake(BASIC_MIN);
+
+      await slashing.connect(reporter).reportValidator(validator.address, resourceId, evidence);
+      await slashing.connect(otherReporter).reportValidator(otherValidator.address, resourceId, evidence);
+      return { ...base, otherReporter, otherValidator, slashingAddr: await slashing.getAddress() };
+    }
+
+    it("pays the reward out of the slashed stake and burns the rest", async function () {
+      const { slashing, nota, reporter, validator, resourceId, evidence } = await loadFixture(deployFixture);
+      await slashing.connect(reporter).reportValidator(validator.address, resourceId, evidence);
+
+      const slashed = parseEther("2500"); // 25% of 10,000
+      const reward = parseEther("250"); // 10% of the slash
+      const resolution = slashing.resolveDispute(1, true);
+
+      await expect(resolution).to.emit(slashing, "DisputeResolved").withArgs(1, true, slashed, reward);
+      await expect(resolution).to.changeTokenBalances(
+        nota,
+        [reporter, BURN_ADDRESS, slashing],
+        [BOND_BASIC + reward, slashed - reward, -BOND_BASIC]
+      );
+      expect(await nota.balanceOf(await slashing.getAddress())).to.equal(0);
+    });
+
+    it("leaves the bonds of other disputes alone", async function () {
+      const { slashing, nota, otherReporter, slashingAddr } = await loadFixture(withTwoOpenDisputes);
+
+      await slashing.resolveDispute(1, true);
+      expect(await nota.balanceOf(slashingAddr)).to.equal(BOND_BASIC);
+
+      await expect(slashing.dismissDispute(2)).to.changeTokenBalance(nota, otherReporter, BOND_BASIC);
+      expect(await nota.balanceOf(slashingAddr)).to.equal(0);
+    });
+
+    it("pays every reporter in full when all disputes end in a guilty verdict", async function () {
+      const { slashing, nota, reporter, otherReporter, slashingAddr } = await loadFixture(withTwoOpenDisputes);
+      const expected = BOND_BASIC + parseEther("250");
+
+      await expect(slashing.resolveDispute(1, true)).to.changeTokenBalance(nota, reporter, expected);
+      await expect(slashing.resolveDispute(2, true)).to.changeTokenBalance(nota, otherReporter, expected);
+      expect(await nota.balanceOf(slashingAddr)).to.equal(0);
+    });
+
+    for (const [tier, stake, bond, slashBps] of [
+      ["PROFESSIONAL", PROFESSIONAL_MIN, BOND_ENHANCED, 3500n],
+      ["ENTERPRISE", ENTERPRISE_MIN, BOND_INSTITUTIONAL, 5000n],
+      ["INSTITUTIONAL", INSTITUTIONAL_MIN, BOND_INSTITUTIONAL, 7500n],
+    ] as const) {
+      it(`${tier}: the reward is far above the other bonds and still does not touch them`, async function () {
+        const { slashing, staking, nota, reporter, validator, resourceId, evidence, slashingAddr } =
+          await loadFixture(withTwoOpenDisputes);
+        await staking.connect(validator).stake(stake - BASIC_MIN);
+        await slashing.connect(reporter).reportValidator(validator.address, resourceId, evidence);
+        await slashing.dismissDispute(1);
+
+        const slashed = (stake * slashBps) / 10_000n;
+        const reward = slashed / 10n;
+        await expect(slashing.resolveDispute(3, true)).to.changeTokenBalances(
+          nota,
+          [reporter, BURN_ADDRESS],
+          [bond + reward, slashed - reward]
+        );
+        expect(await nota.balanceOf(slashingAddr)).to.equal(BOND_BASIC);
+      });
+    }
+
+    it("loses nothing to rounding", async function () {
+      const { slashing, staking, nota, validator, slashingAddr } = await loadFixture(withTwoOpenDisputes);
+      await staking.connect(validator).stake(39n); // 25% of it, and 10% of that, are not whole numbers
+
+      const stakedBefore = (await staking.getValidatorInfo(validator.address)).stakedAmount;
+      const burnedBefore = await nota.balanceOf(BURN_ADDRESS);
+      await slashing.resolveDispute(1, true);
+
+      const slashed = stakedBefore - (await staking.getValidatorInfo(validator.address)).stakedAmount;
+      const reward = slashed / 10n;
+      expect((await nota.balanceOf(BURN_ADDRESS)) - burnedBefore).to.equal(slashed - reward);
+      expect(await nota.balanceOf(slashingAddr)).to.equal(BOND_BASIC);
+    });
+
+    it("returns only the bond when the validator has no stake left to slash", async function () {
+      const { slashing, staking, nota, reporter, validator, slashingAddr } = await loadFixture(withTwoOpenDisputes);
+      await staking.connect(validator).requestUnstake(BASIC_MIN);
+
+      const resolution = slashing.resolveDispute(1, true);
+      await expect(resolution).to.emit(slashing, "DisputeResolved").withArgs(1, true, 0, 0);
+      await expect(resolution).to.changeTokenBalances(nota, [reporter, BURN_ADDRESS], [BOND_BASIC, 0]);
+      expect(await nota.balanceOf(slashingAddr)).to.equal(BOND_BASIC);
+    });
+  });
+
   describe("resolveDispute -- innocent", function () {
     async function withOpenDispute() {
       const base = await deployFixture();
