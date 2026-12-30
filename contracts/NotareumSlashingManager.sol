@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.27;
 
-import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
-import {AccessManaged} from "@openzeppelin/contracts/access/manager/AccessManaged.sol";
+import {PausableUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
+import {AccessManagedUpgradeable} from "@openzeppelin/contracts-upgradeable/access/manager/AccessManagedUpgradeable.sol";
+import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {NotareumValidatorStaking} from "./NotareumValidatorStaking.sol";
@@ -14,9 +15,11 @@ import {NotareumValidatorStaking} from "./NotareumValidatorStaking.sol";
  *         Reporters post a NOTA bond; if the validator is found guilty their stake
  *         is slashed and the reporter receives their bond plus a reward. If innocent,
  *         the reporter's bond is burned as anti-spam.
+ * @dev Runs behind an ERC-1967 proxy and is upgraded through UUPS. Append new storage
+ *      variables after the existing ones; never reorder, retype or remove one.
  * @custom:security-contact security@notareum.com
  */
-contract NotareumSlashingManager is Pausable, AccessManaged {
+contract NotareumSlashingManager is PausableUpgradeable, AccessManagedUpgradeable, UUPSUpgradeable {
     using SafeERC20 for IERC20;
 
     // -------------------------------------------------------------------------
@@ -53,8 +56,8 @@ contract NotareumSlashingManager is Pausable, AccessManaged {
     // -------------------------------------------------------------------------
     // Storage
     // -------------------------------------------------------------------------
-    IERC20 public immutable nota;
-    NotareumValidatorStaking public immutable staking;
+    IERC20 public nota;
+    NotareumValidatorStaking public staking;
 
     /// @notice Address that burns tokens (NOTAToken or burn address).
     address public burnAddress;
@@ -95,20 +98,28 @@ contract NotareumSlashingManager is Pausable, AccessManaged {
     event ContractUnpaused(address indexed by);
 
     // -------------------------------------------------------------------------
-    // Constructor
+    // Initialization
     // -------------------------------------------------------------------------
+    /// @custom:oz-upgrades-unsafe-allow constructor
+    constructor() {
+        _disableInitializers();
+    }
+
     /**
      * @param _nota The NOTA token address.
      * @param _staking The ValidatorStaking contract address.
      * @param _burnAddress Address used as a burn sink (dead address or token contract).
      * @param initialAuthority The AccessManager contract address.
      */
-    constructor(
+    function initialize(
         address _nota,
         address _staking,
         address _burnAddress,
         address initialAuthority
-    ) AccessManaged(initialAuthority) {
+    ) external initializer {
+        __Pausable_init();
+        __AccessManaged_init(initialAuthority);
+
         if (_nota == address(0)) revert ZeroAddress();
         if (_staking == address(0)) revert ZeroAddress();
         if (_burnAddress == address(0)) revert ZeroAddress();
@@ -283,4 +294,10 @@ contract NotareumSlashingManager is Pausable, AccessManaged {
         if (level == DisputeLevel.ENHANCED) return BOND_ENHANCED;
         return BOND_BASIC;
     }
+
+    /**
+     * @dev Upgrades answer to the AccessManager, which assigns `upgradeToAndCall` to
+     *      ROLE_UPGRADER. They stay available while the contract is paused.
+     */
+    function _authorizeUpgrade(address newImplementation) internal override restricted {}
 }
