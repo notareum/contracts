@@ -37,6 +37,9 @@ const config: HardhatUserConfig = {
       url: process.env.POLYGON_AMOY_RPC_URL || "https://polygon-amoy-bor-rpc.publicnode.com",
       chainId: 80002,
       accounts,
+      // The lowest price its validators accept: a 30 gwei base fee and a 25 gwei tip. The
+      // price the RPC suggests is higher, and a full deployment costs scarce faucet POL.
+      gasPrice: 55_000_000_000,
     },
     bscTestnet: {
       url: process.env.BSC_TESTNET_RPC_URL || "https://bsc-testnet-rpc.publicnode.com",
