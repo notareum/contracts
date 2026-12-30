@@ -3,6 +3,7 @@ import { ethers } from "hardhat";
 import { expect } from "chai";
 import { loadFixture, time } from "@nomicfoundation/hardhat-toolbox/network-helpers";
 import { parseEther } from "ethers";
+import { deployProxy } from "./helpers/deploy";
 
 describe("ValidatorStaking", function () {
   const BASIC_MIN         = parseEther("10000");
@@ -17,14 +18,15 @@ describe("ValidatorStaking", function () {
     const AccessManager = await ethers.getContractFactory("NotareumAccessManager");
     const accessManager = await AccessManager.deploy(deployer.address) as unknown as NotareumAccessManager;
 
-    const NOTAToken = await ethers.getContractFactory("NotareumNOTAToken");
-    const nota = await NOTAToken.deploy(await accessManager.getAddress()) as unknown as NotareumNOTAToken;
+    const nota = await deployProxy<NotareumNOTAToken>("NotareumNOTAToken", [
+      await accessManager.getAddress(),
+      deployer.address,
+    ]);
 
-    const ValidatorStaking = await ethers.getContractFactory("NotareumValidatorStaking");
-    const staking = await ValidatorStaking.deploy(
+    const staking = await deployProxy<NotareumValidatorStaking>("NotareumValidatorStaking", [
       await nota.getAddress(),
-      await accessManager.getAddress()
-    ) as unknown as NotareumValidatorStaking;
+      await accessManager.getAddress(),
+    ]);
 
     // Give validators tokens
     await nota.transfer(validator1.address, parseEther("2000000"));

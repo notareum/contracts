@@ -22,6 +22,7 @@ import {
   toStruct,
   type NotaContent,
 } from "./helpers/nota";
+import { deployProxy } from "./helpers/deploy";
 
 type Ctx = Awaited<ReturnType<typeof deployRegistryFixture>>;
 
@@ -91,14 +92,12 @@ describe("NotaRegistry", function () {
 
     it("cannot mint until a Conformance Gate is set", async function () {
       const { accessManager, nota, alice, feeCollector } = await loadFixture(deployRegistryFixture);
-      const bare = (await (
-        await ethers.getContractFactory("NotareumNotaRegistry")
-      ).deploy(
+      const bare = await deployProxy<NotareumNotaRegistry>("NotareumNotaRegistry", [
         await nota.getAddress(),
         ALIAS_FEE,
         feeCollector.address,
         await accessManager.getAddress(),
-      )) as unknown as NotareumNotaRegistry;
+      ]);
       const c = await addressContent(alice.address);
       await expect(bare.connect(alice).mint(toStruct(c), "0x", "0x")).to.be.revertedWithCustomError(
         bare,
@@ -106,15 +105,16 @@ describe("NotaRegistry", function () {
       );
     });
 
-    it("rejects zero addresses in the constructor", async function () {
+    it("rejects zero addresses in the initializer", async function () {
       const { accessManager, nota, feeCollector } = await loadFixture(deployRegistryFixture);
       const factory = await ethers.getContractFactory("NotareumNotaRegistry");
       const authority = await accessManager.getAddress();
-      await expect(factory.deploy(ZeroAddress, ALIAS_FEE, feeCollector.address, authority)).to.be.revertedWithCustomError(
+      const init = (...args: unknown[]) => deployProxy("NotareumNotaRegistry", args);
+      await expect(init(ZeroAddress, ALIAS_FEE, feeCollector.address, authority)).to.be.revertedWithCustomError(
         factory,
         "ZeroAddress",
       );
-      await expect(factory.deploy(await nota.getAddress(), ALIAS_FEE, ZeroAddress, authority)).to.be.revertedWithCustomError(
+      await expect(init(await nota.getAddress(), ALIAS_FEE, ZeroAddress, authority)).to.be.revertedWithCustomError(
         factory,
         "ZeroAddress",
       );

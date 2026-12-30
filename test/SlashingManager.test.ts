@@ -3,6 +3,7 @@ import { ethers } from "hardhat";
 import { expect } from "chai";
 import { loadFixture } from "@nomicfoundation/hardhat-toolbox/network-helpers";
 import { parseEther } from "ethers";
+import { deployProxy } from "./helpers/deploy";
 
 describe("SlashingManager", function () {
   const BASIC_MIN = parseEther("10000");
@@ -23,21 +24,18 @@ describe("SlashingManager", function () {
     const accessManager = await AccessManager.deploy(deployer.address) as unknown as NotareumAccessManager;
     const amAddr = await accessManager.getAddress();
 
-    const NOTAToken = await ethers.getContractFactory("NotareumNOTAToken");
-    const nota = await NOTAToken.deploy(amAddr) as unknown as NotareumNOTAToken;
+    const nota = await deployProxy<NotareumNOTAToken>("NotareumNOTAToken", [amAddr, deployer.address]);
     const notaAddr = await nota.getAddress();
 
-    const ValidatorStaking = await ethers.getContractFactory("NotareumValidatorStaking");
-    const staking = await ValidatorStaking.deploy(notaAddr, amAddr) as unknown as NotareumValidatorStaking;
+    const staking = await deployProxy<NotareumValidatorStaking>("NotareumValidatorStaking", [notaAddr, amAddr]);
     const stakingAddr = await staking.getAddress();
 
-    const SlashingManager = await ethers.getContractFactory("NotareumSlashingManager");
-    const slashing = await SlashingManager.deploy(
+    const slashing = await deployProxy<NotareumSlashingManager>("NotareumSlashingManager", [
       notaAddr,
       stakingAddr,
       BURN_ADDRESS,
-      amAddr
-    ) as unknown as NotareumSlashingManager;
+      amAddr,
+    ]);
     const slashingAddr = await slashing.getAddress();
 
     // Grant roles

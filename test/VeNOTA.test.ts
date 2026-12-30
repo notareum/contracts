@@ -3,6 +3,7 @@ import { ethers } from "hardhat";
 import { expect } from "chai";
 import { loadFixture, time } from "@nomicfoundation/hardhat-toolbox/network-helpers";
 import { parseEther } from "ethers";
+import { deployProxy } from "./helpers/deploy";
 
 describe("VeNOTA", function () {
   // Constants mirroring the contract
@@ -17,14 +18,15 @@ describe("VeNOTA", function () {
     const AccessManager = await ethers.getContractFactory("NotareumAccessManager");
     const accessManager = await AccessManager.deploy(deployer.address) as unknown as NotareumAccessManager;
 
-    const NOTAToken = await ethers.getContractFactory("NotareumNOTAToken");
-    const nota = await NOTAToken.deploy(await accessManager.getAddress()) as unknown as NotareumNOTAToken;
+    const nota = await deployProxy<NotareumNOTAToken>("NotareumNOTAToken", [
+      await accessManager.getAddress(),
+      deployer.address,
+    ]);
 
-    const VeNOTA = await ethers.getContractFactory("NotareumVeNOTA");
-    const veNota = await VeNOTA.deploy(
+    const veNota = await deployProxy<NotareumVeNOTA>("NotareumVeNOTA", [
       await nota.getAddress(),
-      await accessManager.getAddress()
-    ) as unknown as NotareumVeNOTA;
+      await accessManager.getAddress(),
+    ]);
 
     // Fund users
     const amount = parseEther("100000");

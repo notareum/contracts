@@ -3,6 +3,7 @@ import { ethers } from "hardhat";
 import { expect } from "chai";
 import { loadFixture } from "@nomicfoundation/hardhat-toolbox/network-helpers";
 import { parseEther } from "ethers";
+import { deployProxy } from "./helpers/deploy";
 
 describe("FeeManager", function () {
   const BURN_ADDRESS = "0x000000000000000000000000000000000000dEaD";
@@ -14,17 +15,15 @@ describe("FeeManager", function () {
     const accessManager = await AccessManager.deploy(deployer.address) as unknown as NotareumAccessManager;
     const amAddr = await accessManager.getAddress();
 
-    const NOTAToken = await ethers.getContractFactory("NotareumNOTAToken");
-    const nota = await NOTAToken.deploy(amAddr) as unknown as NotareumNOTAToken;
+    const nota = await deployProxy<NotareumNOTAToken>("NotareumNOTAToken", [amAddr, deployer.address]);
     const notaAddr = await nota.getAddress();
 
-    const FeeManager = await ethers.getContractFactory("NotareumFeeManager");
-    const feeManager = await FeeManager.deploy(
+    const feeManager = await deployProxy<NotareumFeeManager>("NotareumFeeManager", [
       notaAddr,
       BURN_ADDRESS,
       treasury.address,
-      amAddr
-    ) as unknown as NotareumFeeManager;
+      amAddr,
+    ]);
     const feeManagerAddr = await feeManager.getAddress();
 
     // Grant deployer roles

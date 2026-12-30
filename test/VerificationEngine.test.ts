@@ -21,6 +21,7 @@ import {
   resourceIdOf,
   type NotaContent,
 } from "./helpers/nota";
+import { deployProxy } from "./helpers/deploy";
 
 describe("VerificationEngine", function () {
   const BASIC_MIN = parseEther("10000");
@@ -42,16 +43,18 @@ describe("VerificationEngine", function () {
     const accessManager = await AccessManager.deploy(deployer.address) as unknown as NotareumAccessManager;
     const amAddr = await accessManager.getAddress();
 
-    const NOTAToken = await ethers.getContractFactory("NotareumNOTAToken");
-    const nota = await NOTAToken.deploy(amAddr) as unknown as NotareumNOTAToken;
+    const nota = await deployProxy<NotareumNOTAToken>("NotareumNOTAToken", [amAddr, deployer.address]);
     const notaAddr = await nota.getAddress();
 
-    const ValidatorStaking = await ethers.getContractFactory("NotareumValidatorStaking");
-    const staking = await ValidatorStaking.deploy(notaAddr, amAddr) as unknown as NotareumValidatorStaking;
+    const staking = await deployProxy<NotareumValidatorStaking>("NotareumValidatorStaking", [notaAddr, amAddr]);
     const stakingAddr = await staking.getAddress();
 
-    const NotaRegistry = await ethers.getContractFactory("NotareumNotaRegistry");
-    const registry = await NotaRegistry.deploy(notaAddr, parseEther("100"), deployer.address, amAddr) as unknown as NotareumNotaRegistry;
+    const registry = await deployProxy<NotareumNotaRegistry>("NotareumNotaRegistry", [
+      notaAddr,
+      parseEther("100"),
+      deployer.address,
+      amAddr,
+    ]);
     const registryAddr = await registry.getAddress();
 
     const ConformanceGate = await ethers.getContractFactory("NotareumConformanceGate");
@@ -60,23 +63,21 @@ describe("VerificationEngine", function () {
 
     // The real fee manager, not a stand-in address: the engine pays the unrefunded
     // part of a rejected fee in through its collectFee.
-    const FeeManager = await ethers.getContractFactory("NotareumFeeManager");
-    const feeManager = await FeeManager.deploy(
+    const feeManager = await deployProxy<NotareumFeeManager>("NotareumFeeManager", [
       notaAddr,
       BURN_ADDRESS,
       treasury.address,
-      amAddr
-    ) as unknown as NotareumFeeManager;
+      amAddr,
+    ]);
     const feeManagerAddr = await feeManager.getAddress();
 
-    const VerificationEngine = await ethers.getContractFactory("NotareumVerificationEngine");
-    const engine = await VerificationEngine.deploy(
+    const engine = await deployProxy<NotareumVerificationEngine>("NotareumVerificationEngine", [
       notaAddr,
       registryAddr,
       stakingAddr,
       feeManagerAddr,
-      amAddr
-    ) as unknown as NotareumVerificationEngine;
+      amAddr,
+    ]);
     const engineAddr = await engine.getAddress();
 
     // Function roles as the access manager itself assigns them

@@ -26,6 +26,7 @@ import type {
   NotareumNOTAToken,
   NotareumNotaRegistry,
 } from "../../typechain-types";
+import { deployProxy } from "./deploy";
 
 // ---------------------------------------------------------------------------
 // Protocol constants
@@ -37,6 +38,7 @@ export const ROLE = {
   TREASURY: 4,
   PAUSER: 5,
   OPERATOR: 6,
+  UPGRADER: 8,
 } as const;
 
 export const Status = {
@@ -343,13 +345,14 @@ export async function deployRegistryFixture() {
   ).deploy(deployer.address)) as unknown as NotareumAccessManager;
   const authority = await accessManager.getAddress();
 
-  const nota = (await (
-    await ethers.getContractFactory("NotareumNOTAToken")
-  ).deploy(authority)) as unknown as NotareumNOTAToken;
+  const nota = await deployProxy<NotareumNOTAToken>("NotareumNOTAToken", [authority, deployer.address]);
 
-  const registry = (await (
-    await ethers.getContractFactory("NotareumNotaRegistry")
-  ).deploy(await nota.getAddress(), ALIAS_FEE, feeCollector.address, authority)) as unknown as NotareumNotaRegistry;
+  const registry = await deployProxy<NotareumNotaRegistry>("NotareumNotaRegistry", [
+    await nota.getAddress(),
+    ALIAS_FEE,
+    feeCollector.address,
+    authority,
+  ]);
   const registryAddress = await registry.getAddress();
 
   const gate = (await (
