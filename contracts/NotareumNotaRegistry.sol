@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.27;
 
-import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
-import {AccessManaged} from "@openzeppelin/contracts/access/manager/AccessManaged.sol";
+import {PausableUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
+import {AccessManagedUpgradeable} from "@openzeppelin/contracts-upgradeable/access/manager/AccessManagedUpgradeable.sol";
+import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {
@@ -28,9 +29,12 @@ import {
  * @dev The gate decides whether content conforms (G1 to G9). The registry computes the
  *      two identifiers itself and enforces the rules that protect its own state (G10 to
  *      G13), whatever gate is installed.
+ *
+ *      Runs behind an ERC-1967 proxy and is upgraded through UUPS. Append new storage
+ *      variables after the existing ones; never reorder, retype or remove one.
  * @custom:security-contact security@notareum.com
  */
-contract NotareumNotaRegistry is Pausable, AccessManaged, INotareumGateRegistry {
+contract NotareumNotaRegistry is PausableUpgradeable, AccessManagedUpgradeable, UUPSUpgradeable, INotareumGateRegistry {
     using SafeERC20 for IERC20;
 
     // -------------------------------------------------------------------------
@@ -62,7 +66,7 @@ contract NotareumNotaRegistry is Pausable, AccessManaged, INotareumGateRegistry 
     // -------------------------------------------------------------------------
     // Storage
     // -------------------------------------------------------------------------
-    IERC20 public immutable nota;
+    IERC20 public nota;
 
     /// @notice Fee charged to the submitter of every mint, in NOTA (18 decimals).
     uint256 public mintFee;
@@ -158,8 +162,13 @@ contract NotareumNotaRegistry is Pausable, AccessManaged, INotareumGateRegistry 
     event ResourceTypeRemoved(uint8 indexed typeId);
 
     // -------------------------------------------------------------------------
-    // Constructor
+    // Initialization
     // -------------------------------------------------------------------------
+    /// @custom:oz-upgrades-unsafe-allow constructor
+    constructor() {
+        _disableInitializers();
+    }
+
     /**
      * @dev The Conformance Gate is deployed after the registry, because it is bound to the
      *      registry's address. Minting reverts until `setConformanceGate` has been called.
@@ -168,12 +177,15 @@ contract NotareumNotaRegistry is Pausable, AccessManaged, INotareumGateRegistry 
      * @param _feeCollector Address to receive mint and alias fees (FeeManager).
      * @param initialAuthority The AccessManager contract address.
      */
-    constructor(
+    function initialize(
         address _nota,
         uint256 _aliasFee,
         address _feeCollector,
         address initialAuthority
-    ) AccessManaged(initialAuthority) {
+    ) external initializer {
+        __Pausable_init();
+        __AccessManaged_init(initialAuthority);
+
         if (_nota == address(0)) revert ZeroAddress();
         if (_feeCollector == address(0)) revert ZeroAddress();
         nota = IERC20(_nota);
@@ -818,4 +830,10 @@ contract NotareumNotaRegistry is Pausable, AccessManaged, INotareumGateRegistry 
         resourceTypeCount++;
         emit ResourceTypeAdded(typeId, name);
     }
+
+    /**
+     * @dev Upgrades answer to the AccessManager, which assigns `upgradeToAndCall` to
+     *      ROLE_UPGRADER. They stay available while the contract is paused.
+     */
+    function _authorizeUpgrade(address newImplementation) internal override restricted {}
 }
