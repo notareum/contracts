@@ -1,22 +1,34 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.27;
 
-import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
-import {ERC20Burnable} from "@openzeppelin/contracts/token/ERC20/extensions/ERC20Burnable.sol";
-import {ERC20Pausable} from "@openzeppelin/contracts/token/ERC20/extensions/ERC20Pausable.sol";
-import {ERC20Permit} from "@openzeppelin/contracts/token/ERC20/extensions/ERC20Permit.sol";
-import {ERC20Votes} from "@openzeppelin/contracts/token/ERC20/extensions/ERC20Votes.sol";
-import {AccessManaged} from "@openzeppelin/contracts/access/manager/AccessManaged.sol";
-import {Nonces} from "@openzeppelin/contracts/utils/Nonces.sol";
+import {ERC20Upgradeable} from "@openzeppelin/contracts-upgradeable/token/ERC20/ERC20Upgradeable.sol";
+import {ERC20BurnableUpgradeable} from "@openzeppelin/contracts-upgradeable/token/ERC20/extensions/ERC20BurnableUpgradeable.sol";
+import {ERC20PausableUpgradeable} from "@openzeppelin/contracts-upgradeable/token/ERC20/extensions/ERC20PausableUpgradeable.sol";
+import {ERC20PermitUpgradeable} from "@openzeppelin/contracts-upgradeable/token/ERC20/extensions/ERC20PermitUpgradeable.sol";
+import {ERC20VotesUpgradeable} from "@openzeppelin/contracts-upgradeable/token/ERC20/extensions/ERC20VotesUpgradeable.sol";
+import {AccessManagedUpgradeable} from "@openzeppelin/contracts-upgradeable/access/manager/AccessManagedUpgradeable.sol";
+import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
+import {NoncesUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/NoncesUpgradeable.sol";
 
 /**
  * @title NOTAToken
  * @author Notareum Labs
  * @notice The NOTA governance and utility token for the Notareum Protocol.
  * @dev ERC-20 with permit, votes, pausable, and access-managed mint/burn.
+ *
+ *      Runs behind an ERC-1967 proxy and is upgraded through UUPS. Append new storage
+ *      variables after the existing ones; never reorder, retype or remove one.
  * @custom:security-contact security@notareum.com
  */
-contract NotareumNOTAToken is ERC20, ERC20Burnable, ERC20Pausable, ERC20Permit, ERC20Votes, AccessManaged {
+contract NotareumNOTAToken is
+    ERC20Upgradeable,
+    ERC20BurnableUpgradeable,
+    ERC20PausableUpgradeable,
+    ERC20PermitUpgradeable,
+    ERC20VotesUpgradeable,
+    AccessManagedUpgradeable,
+    UUPSUpgradeable
+{
     /// @notice Total initial supply: 1,000,000,000 NOTA (18 decimals).
     uint256 public constant INITIAL_SUPPLY = 1_000_000_000 * 10 ** 18;
 
@@ -41,18 +53,27 @@ contract NotareumNOTAToken is ERC20, ERC20Burnable, ERC20Pausable, ERC20Permit, 
     event ContractUnpaused(address indexed by);
 
     // -------------------------------------------------------------------------
-    // Constructor
+    // Initialization
     // -------------------------------------------------------------------------
+    /// @custom:oz-upgrades-unsafe-allow constructor
+    constructor() {
+        _disableInitializers();
+    }
+
     /**
-     * @notice Deploys the NOTA token and mints the initial supply to the deployer.
+     * @notice Sets the token up and mints the initial supply. Called once, by the proxy's constructor.
      * @param initialAuthority The AccessManager contract address.
+     * @param initialHolder The account that receives the initial supply.
      */
-    constructor(address initialAuthority)
-        ERC20("Notareum", "NOTA")
-        ERC20Permit("Notareum")
-        AccessManaged(initialAuthority)
-    {
-        _mint(msg.sender, INITIAL_SUPPLY);
+    function initialize(address initialAuthority, address initialHolder) external initializer {
+        if (initialHolder == address(0)) revert ZeroAddress();
+        __ERC20_init("Notareum", "NOTA");
+        __ERC20Permit_init("Notareum");
+        __ERC20Votes_init();
+        __ERC20Pausable_init();
+        __AccessManaged_init(initialAuthority);
+
+        _mint(initialHolder, INITIAL_SUPPLY);
     }
 
     // -------------------------------------------------------------------------
@@ -102,12 +123,18 @@ contract NotareumNOTAToken is ERC20, ERC20Burnable, ERC20Pausable, ERC20Permit, 
     // -------------------------------------------------------------------------
     function _update(address from, address to, uint256 value)
         internal
-        override(ERC20, ERC20Pausable, ERC20Votes)
+        override(ERC20Upgradeable, ERC20PausableUpgradeable, ERC20VotesUpgradeable)
     {
         super._update(from, to, value);
     }
 
-    function nonces(address owner) public view override(ERC20Permit, Nonces) returns (uint256) {
+    function nonces(address owner) public view override(ERC20PermitUpgradeable, NoncesUpgradeable) returns (uint256) {
         return super.nonces(owner);
     }
+
+    /**
+     * @dev Upgrades answer to the AccessManager, which assigns `upgradeToAndCall` to
+     *      ROLE_UPGRADER. They stay available while the contract is paused.
+     */
+    function _authorizeUpgrade(address newImplementation) internal override restricted {}
 }
