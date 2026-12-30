@@ -13,8 +13,9 @@ import {NotareumValidatorStaking} from "./NotareumValidatorStaking.sol";
  * @author Notareum Labs
  * @notice Handles dispute reporting and resolution for the Notareum Protocol.
  *         Reporters post a NOTA bond; if the validator is found guilty their stake
- *         is slashed and the reporter receives their bond plus a reward. If innocent,
- *         the reporter's bond is burned as anti-spam.
+ *         is slashed, and the reporter receives their bond plus a share of the slashed
+ *         tokens. The rest is burned. If innocent, the reporter's bond is burned as
+ *         anti-spam.
  * @dev Runs behind an ERC-1967 proxy and is upgraded through UUPS. Append new storage
  *      variables after the existing ones; never reorder, retype or remove one.
  * @custom:security-contact security@notareum.com
@@ -49,7 +50,7 @@ contract NotareumSlashingManager is PausableUpgradeable, AccessManagedUpgradeabl
     uint256 public constant BOND_ENHANCED     = 5_000  * 10 ** 18;
     uint256 public constant BOND_INSTITUTIONAL= 25_000 * 10 ** 18;
 
-    /// @notice Reporter reward on guilty verdict (10% of slashed amount).
+    /// @notice Reporter reward on guilty verdict (10% of slashed amount, paid out of it).
     uint256 public constant REPORTER_REWARD_BPS = 1000;
     uint256 private constant BPS_DENOM = 10_000;
 
@@ -191,21 +192,13 @@ contract NotareumSlashingManager is PausableUpgradeable, AccessManagedUpgradeabl
             if (slashedAmount > 0) {
                 // Slash from staking contract; tokens come to this contract
                 staking.slash(dispute.validator, slashedAmount);
-                // Burn slashed tokens (transfer to burn address)
-                nota.safeTransfer(burnAddress, slashedAmount);
+                // The reward is a share of the slashed tokens and the rest is burned. Paying it
+                // from anything else would spend the bonds of other open disputes.
+                reporterReward = (slashedAmount * REPORTER_REWARD_BPS) / BPS_DENOM;
+                nota.safeTransfer(burnAddress, slashedAmount - reporterReward);
             }
 
-            // Return bond + reporter reward (10% of slashed)
-            reporterReward = (slashedAmount * REPORTER_REWARD_BPS) / BPS_DENOM;
-            uint256 reporterTotal = dispute.bondAmount + reporterReward;
-
-            // If reward exceeds contract balance (e.g. slashedAmount=0), just return bond
-            uint256 balance = nota.balanceOf(address(this));
-            if (reporterTotal > balance) {
-                reporterTotal = balance;
-            }
-
-            nota.safeTransfer(dispute.reporter, reporterTotal);
+            nota.safeTransfer(dispute.reporter, dispute.bondAmount + reporterReward);
 
             dispute.status = DisputeStatus.RESOLVED_GUILTY;
         } else {
