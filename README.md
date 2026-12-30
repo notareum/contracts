@@ -49,7 +49,7 @@ This repository is the reference implementation of that on-chain side. It follow
 | [`NotareumConformanceGate`](contracts/NotareumConformanceGate.sol) | Stateless validator called by every mint. Accepts content only if it is well formed, inert, signed by its issuer, and admissible under the registry's state. Also callable as a free `check()` preflight. |
 | [`NotareumVerificationEngine`](contracts/NotareumVerificationEngine.sol) | Social verification. Takes a request for a minted file, collects attestations from staked validators, and resolves it by quorum. An approved file becomes `VERIFIED` and canonical for its resource. |
 | [`NotareumValidatorStaking`](contracts/NotareumValidatorStaking.sol) | Validators stake NOTA. Four tiers are assigned by stake, each with a daily verification limit, a slash rate, and a reward multiplier. Unstaking has a 14-day unbonding period. |
-| [`NotareumSlashingManager`](contracts/NotareumSlashingManager.sol) | Bonded disputes against validators. A guilty verdict slashes the validator and rewards the reporter; an innocent one burns the bond. |
+| [`NotareumSlashingManager`](contracts/NotareumSlashingManager.sol) | Bonded disputes against validators. A guilty verdict slashes the validator, pays the reporter 10% of the slash and burns the rest; an innocent one burns the bond. |
 | [`NotareumFeeManager`](contracts/NotareumFeeManager.sol) | Splits collected fees between a burn, the treasury, and validator rewards. Fees are paid in through `collectFee`; an operator calls `distributeFees` with the validators to reward. |
 | [`NotareumNOTAToken`](contracts/NotareumNOTAToken.sol) | NOTA, the ERC-20 utility and governance token, with permit, votes, burn, and pause. |
 | [`NotareumVeNOTA`](contracts/NotareumVeNOTA.sol) | Vote escrow. Locking NOTA for 91 days to 4 years mints an ERC-721 position whose voting power decays linearly to expiry. |
@@ -261,7 +261,9 @@ If the script is cut off, run it again and it continues where it stopped. When i
 | `NotareumSlashingManager` | [`0xdE83f3943E80318144EEEF9bc510C6d9b3E82261`](https://sepolia.etherscan.io/address/0xdE83f3943E80318144EEEF9bc510C6d9b3E82261#code) | `0xb5804E99e066B87782A0575cA401CCEB95b4B062` ([Amoy](https://amoy.polygonscan.com/address/0xb5804E99e066B87782A0575cA401CCEB95b4B062#code), [BNB](https://testnet.bscscan.com/address/0xb5804E99e066B87782A0575cA401CCEB95b4B062#code), [Base](https://sepolia.basescan.org/address/0xb5804E99e066B87782A0575cA401CCEB95b4B062#code)) |
 | `NotareumVerificationEngine` | [`0xfF4d06aeA585187c230796A3924Ce4e335F3FD30`](https://sepolia.etherscan.io/address/0xfF4d06aeA585187c230796A3924Ce4e335F3FD30#code) | `0x1Ab7a90a8Bb683A47dB39a5C27121c94566743d0` ([Amoy](https://amoy.polygonscan.com/address/0x1Ab7a90a8Bb683A47dB39a5C27121c94566743d0#code), [BNB](https://testnet.bscscan.com/address/0x1Ab7a90a8Bb683A47dB39a5C27121c94566743d0#code), [Base](https://sepolia.basescan.org/address/0x1Ab7a90a8Bb683A47dB39a5C27121c94566743d0#code)) |
 
-On all four networks the VerificationEngine holds `ROLE_OPERATOR` and the SlashingManager holds `ROLE_SLASHING_ARBITRATOR`. The deployer is the admin, the fee collector and the treasury, and received the initial NOTA supply. Nobody holds `ROLE_UPGRADER` yet.
+On all four networks the VerificationEngine holds `ROLE_OPERATOR` and the SlashingManager holds `ROLE_SLASHING_ARBITRATOR`. The deployer is the admin, the fee collector and the treasury, and received the initial NOTA supply. Nobody holds `ROLE_UPGRADER` yet: it is meant for governance, once the governance layer is complete.
+
+> **Waiting for an upgrade.** The deployed `NotareumSlashingManager` contracts still pay a reporter's reward from the bonds of other disputes. The source pays it out of the slashed stake.
 
 ## Repository layout
 
