@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.27;
 
-import {ERC721} from "@openzeppelin/contracts/token/ERC721/ERC721.sol";
-import {ERC721Enumerable} from "@openzeppelin/contracts/token/ERC721/extensions/ERC721Enumerable.sol";
-import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
-import {AccessManaged} from "@openzeppelin/contracts/access/manager/AccessManaged.sol";
+import {ERC721EnumerableUpgradeable} from "@openzeppelin/contracts-upgradeable/token/ERC721/extensions/ERC721EnumerableUpgradeable.sol";
+import {PausableUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
+import {AccessManagedUpgradeable} from "@openzeppelin/contracts-upgradeable/access/manager/AccessManagedUpgradeable.sol";
+import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
@@ -15,9 +15,12 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
  *         and receive an NFT representing their lock position. Voting power decays
  *         linearly as the lock approaches expiry.
  * @dev Lock positions are ERC-721 NFTs. Voting power = amount * (timeRemaining / maxDuration).
+ *
+ *      Runs behind an ERC-1967 proxy and is upgraded through UUPS. Append new storage
+ *      variables after the existing ones; never reorder, retype or remove one.
  * @custom:security-contact security@notareum.com
  */
-contract NotareumVeNOTA is ERC721Enumerable, Pausable, AccessManaged {
+contract NotareumVeNOTA is ERC721EnumerableUpgradeable, PausableUpgradeable, AccessManagedUpgradeable, UUPSUpgradeable {
     using SafeERC20 for IERC20;
 
     // -------------------------------------------------------------------------
@@ -34,7 +37,7 @@ contract NotareumVeNOTA is ERC721Enumerable, Pausable, AccessManaged {
     // Storage
     // -------------------------------------------------------------------------
     /// @notice The NOTA token contract.
-    IERC20 public immutable nota;
+    IERC20 public nota;
 
     /// @notice Counter for NFT token IDs.
     uint256 private _nextTokenId;
@@ -71,16 +74,22 @@ contract NotareumVeNOTA is ERC721Enumerable, Pausable, AccessManaged {
     event ContractUnpaused(address indexed by);
 
     // -------------------------------------------------------------------------
-    // Constructor
+    // Initialization
     // -------------------------------------------------------------------------
+    /// @custom:oz-upgrades-unsafe-allow constructor
+    constructor() {
+        _disableInitializers();
+    }
+
     /**
      * @param _nota The NOTA token address.
      * @param initialAuthority The AccessManager contract address.
      */
-    constructor(address _nota, address initialAuthority)
-        ERC721("Notareum Vote-Escrow", "veNOTA")
-        AccessManaged(initialAuthority)
-    {
+    function initialize(address _nota, address initialAuthority) external initializer {
+        __ERC721_init("Notareum Vote-Escrow", "veNOTA");
+        __Pausable_init();
+        __AccessManaged_init(initialAuthority);
+
         if (_nota == address(0)) revert ZeroAddress();
         nota = IERC20(_nota);
     }
@@ -248,9 +257,15 @@ contract NotareumVeNOTA is ERC721Enumerable, Pausable, AccessManaged {
     function supportsInterface(bytes4 interfaceId)
         public
         view
-        override(ERC721Enumerable)
+        override(ERC721EnumerableUpgradeable)
         returns (bool)
     {
         return super.supportsInterface(interfaceId);
     }
+
+    /**
+     * @dev Upgrades answer to the AccessManager, which assigns `upgradeToAndCall` to
+     *      ROLE_UPGRADER. They stay available while the contract is paused.
+     */
+    function _authorizeUpgrade(address newImplementation) internal override restricted {}
 }
